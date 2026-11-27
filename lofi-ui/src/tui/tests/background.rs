@@ -17,6 +17,26 @@ fn app_with_timers() -> App {
     a
 }
 
+/// A one-shot timer due `due_in_ms` from now, owned by `owner`.
+fn pending_timer(
+    id: u64,
+    due_in_ms: u64,
+    owner: Option<&str>,
+    message: &str,
+) -> lofi_types::TimerRecord {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    lofi_types::TimerRecord {
+        id,
+        due_ms: now + due_in_ms,
+        every_ms: None,
+        message: Some(message.to_string()),
+        owner: owner.map(str::to_owned),
+    }
+}
+
 /// Draw one frame and return its text, one line per row.
 fn screen(a: &mut App) -> String {
     use ratatui::Terminal;
@@ -209,6 +229,80 @@ fn shift_x_asks_before_stopping_every_row_of_the_tab() {
     assert_eq!(timers.listing().len(), 2, "X must ask first");
     handle_event(&plain_key(KeyCode::Char('y')), &mut a, None, &mut run);
     assert!(timers.listing().is_empty());
+}
+
+#[test]
+fn a_timer_row_names_the_run_that_owns_it() {
+    let mut a = app_with_timers();
+    a.timers().unwrap().restore(&[
+        pending_timer(3, 60_000, Some("sub0abc"), "poll the build"),
+        pending_timer(4, 120_000, None, "stretch"),
+    ]);
+    assert!(a.slash_command("/timer"));
+    let screen = screen(&mut a);
+    let rows: Vec<&str> = screen.lines().collect();
+    let owned = rows
+        .iter()
+        .find(|row| row.contains("poll the build"))
+        .unwrap_or_else(|| panic!("timer row missing: {screen}"));
+    assert!(owned.contains("sub0abc"), "the row names its run: {owned}");
+    let unowned = rows
+        .iter()
+        .find(|row| row.contains("stretch"))
+        .unwrap_or_else(|| panic!("timer row missing: {screen}"));
+    assert!(
+        unowned.contains("session"),
+        "a timer no run owns names the session: {unowned}"
+    );
+}
+
+#[test]
+fn x_stops_the_selected_timer_and_leaves_the_other_pending() {
+    let mut a = app_with_timers();
+    let timers = a.timers().unwrap();
+    timers.restore(&[
+        pending_timer(3, 60_000, None, "keep me"),
+        pending_timer(4, 120_000, None, "stop me"),
+    ]);
+    a.open_background_modal(BackgroundTab::Timers);
+    a.refresh_background_modal();
+    let mut run = None;
+    // Rows are soonest first, so the second row is the later timer.
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Char('x')), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Char('y')), &mut a, None, &mut run);
+    let left: Vec<u64> = timers.listing().iter().map(|timer| timer.id).collect();
+    assert_eq!(left, vec![3], "only the selected timer stops");
+    a.refresh_background_modal();
+    assert_eq!(
+        a.background_modal().map(|modal| modal.timers.rows.len()),
+        Some(1),
+        "the tab drops the row it stopped"
+    );
+}
+
+#[test]
+fn shift_x_clears_every_timer_of_the_tab() {
+    let mut a = app_with_timers();
+    let timers = a.timers().unwrap();
+    timers.restore(&[
+        pending_timer(3, 60_000, None, "keep me"),
+        pending_timer(4, 120_000, Some("sub0abc"), "stop me"),
+    ]);
+    a.open_background_modal(BackgroundTab::Timers);
+    a.refresh_background_modal();
+    let mut run = None;
+    handle_event(&plain_key(KeyCode::Char('X')), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Char('y')), &mut a, None, &mut run);
+    assert!(timers.listing().is_empty(), "every timer stops");
+    a.refresh_background_modal();
+    assert_eq!(
+        a.background_modal().map(|modal| modal.timers.rows.len()),
+        Some(0),
+        "the tab keeps no row"
+    );
+    let screen = screen(&mut a);
+    assert!(screen.contains("no timers"), "{screen}");
 }
 
 #[test]

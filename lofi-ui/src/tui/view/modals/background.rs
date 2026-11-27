@@ -319,11 +319,14 @@ fn timer_row(timer: &lofi_core::TimerInfo) -> String {
         || "once".to_string(),
         |every| format!("every {}", fmt_job_duration(every.as_millis() as u64)),
     );
+    // A timer of the session's own run has no owning run id, so the column
+    // keeps one word rather than an empty gap.
+    let owner = one_line(timer.owner.as_deref().unwrap_or("session"), 13);
     let message = timer
         .message
         .as_deref()
         .map_or_else(String::new, |message| one_line(message, 40));
-    format!("{due:<10} {kind:<14} {message}")
+    format!("{due:<10} {kind:<14} {owner:<13} {message}")
 }
 
 /// One row's worth of a command or a message, clipped to a column width.

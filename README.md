@@ -153,7 +153,7 @@ Typing `/` at the start of an empty prompt opens the slash-command completion me
 | `/theme` | Switch the color scheme (`auto`, `light`, or `dark`) for this session. |
 | `/job` or `/jobs` | Open the background dialog on shell jobs. |
 | `/subagent` or `/subagents` | Open the background dialog on subagents. |
-| `/timer` or `/timers` | Open the background dialog on pending wake-up timers. |
+| `/timer` or `/timers` | Open the background dialog on pending wake-up timers, each row naming the run that owns it. `x` stops the selected timer and `X` stops all of them. |
 | `/quit` or `/exit` | Exit Lofi. |
 
 ## Configuration and paths
