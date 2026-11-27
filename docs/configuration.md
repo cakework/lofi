@@ -391,6 +391,7 @@ api_key = "$PROXY_API_KEY"
 [providers.proxy.auto_models]
 enabled = true
 path = "data"
+exclude = ["^text-embedding-", "^tts-"]
 auth = true
 ttl_seconds = 300
 api_type_field = "preferred_api"
@@ -413,6 +414,7 @@ max_tokens = "top_provider.max_completion_tokens"
 | `enabled` | boolean | `false` | Fetch remote models at startup. |
 | `models_url` | string | derived | Complete URL of the remote model list endpoint. |
 | `path` | string | `data` | Dot path to the model array inside the JSON response. |
+| `exclude` | string array | empty | Regular expressions matched against each remote model id. A pattern that matches anywhere in the id keeps that discovered entry out of the registry, so listings and resolution both omit it; anchor with `^` and `$` to name one id. Static models are never filtered. |
 | `auth` | boolean | `true` | Send provider authentication headers on the discovery request. |
 | `ttl_seconds` | integer | `300` | Cache freshness lifetime in seconds. |
 | `api_type_field` | string | none | JSON field holding the remote protocol string, mapped via `api_type_mappings` (unmapped values fall back to provider `api_type`). |
@@ -420,6 +422,8 @@ max_tokens = "top_provider.max_completion_tokens"
 | `thinking_levels` | string array | empty | Supported thinking levels assigned to discovered models. |
 | `service_tier` | string | none | Default service tier assigned to discovered models. |
 | `service_tiers` | string array | empty | Supported service tiers assigned to discovered models. |
+
+Excluded ids stay in the discovery cache, so removing a pattern restores them at the next launch without a refetch. A static entry under `[providers.<name>.models]` still appears even when a pattern matches its id.
 
 ### Discovery pricing
 

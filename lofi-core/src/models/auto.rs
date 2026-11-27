@@ -4,6 +4,7 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 use lofi_types::{AutoModelsConfig, ModelConfig, PricingConvention, ProviderConfig, ThinkingLevel};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,11 +24,21 @@ pub(super) struct CachedDiscovery {
 
 pub(super) const DEFAULT_AUTO_TTL_SECS: u64 = 300;
 
+/// Merge one provider's discovered entries into its model map, skipping the
+/// ids `excluded` matches. A pattern matches anywhere in the id, so `^claude-`
+/// anchors it to the front. The skip happens here so every load path — cached
+/// or freshly fetched — sees the same filtered list, and so an excluded id
+/// never becomes resolvable. Static entries are already in `models` and are
+/// never removed.
 pub(super) fn inject_discovered(
     models: &mut IndexMap<String, ModelConfig>,
+    excluded: &[Regex],
     entries: &[(String, ModelConfig)],
 ) {
     for (id, mc) in entries {
+        if excluded.iter().any(|pattern| pattern.is_match(id)) {
+            continue;
+        }
         match models.entry(id.clone()) {
             indexmap::map::Entry::Occupied(mut e) => {
                 fill_missing(e.get_mut(), mc);
@@ -37,6 +48,26 @@ pub(super) fn inject_discovered(
             }
         }
     }
+}
+
+/// Compile one provider's `exclude` patterns. Every enabled block is compiled
+/// before its list is injected, so a bad pattern fails the load with the
+/// provider and pattern named even when no list has arrived yet.
+///
+/// # Errors
+/// Returns [`Error::Config`] naming the provider and the pattern when a
+/// pattern is not a valid regular expression.
+pub(super) fn exclude_patterns(provider: &str, patterns: &[String]) -> Result<Vec<Regex>> {
+    patterns
+        .iter()
+        .map(|pattern| {
+            Regex::new(pattern).map_err(|error| {
+                Error::Config(format!(
+                    "provider {provider}: invalid auto_models exclude pattern {pattern:?}: {error}"
+                ))
+            })
+        })
+        .collect()
 }
 
 /// Copy each unset field of `dst` from `src`, so a static entry inherits
