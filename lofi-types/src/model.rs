@@ -357,6 +357,11 @@ impl Default for FieldMappings {
 /// entries, and merged with the provider's static `models` (static wins on
 /// `id` collision). lofi has no built-in model catalog, so discovered models
 /// inherit thinking levels from this config rather than from a base model.
+/// `exclude` regular expressions drop discovered entries by remote `id` before
+/// they reach the model map, so an excluded id is absent from listings and from
+/// resolution. A pattern matches anywhere in the id, so `^` anchors it. Static
+/// `models` entries are never filtered. The discovery cache keeps the excluded
+/// entries, so removing a pattern restores them without a refetch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoModelsConfig {
     #[serde(default)]
@@ -367,6 +372,12 @@ pub struct AutoModelsConfig {
     pub models_url: Option<String>,
     #[serde(default = "default_auto_models_path")]
     pub path: String,
+    /// Regular expressions matched against the remote `id` exactly as the
+    /// endpoint reports it. A pattern that matches anywhere in the id drops that
+    /// discovered entry before it reaches the provider's model map, so the id
+    /// cannot be listed or resolved.
+    #[serde(default)]
+    pub exclude: Vec<String>,
     #[serde(default)]
     pub api_type_field: Option<String>,
     #[serde(default)]

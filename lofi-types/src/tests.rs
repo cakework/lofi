@@ -697,6 +697,7 @@ fn auto_models_defaults() {
     assert!(am.auth);
     assert!(!am.enabled);
     assert!(am.models_url.is_none());
+    assert!(am.exclude.is_empty());
 }
 
 #[test]

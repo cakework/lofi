@@ -33,7 +33,8 @@ use crate::state;
 
 mod auto;
 use auto::{
-    inject_discovered, read_auto_cache, write_auto_cache, CachedDiscovery, DEFAULT_AUTO_TTL_SECS,
+    exclude_patterns, inject_discovered, read_auto_cache, write_auto_cache, CachedDiscovery,
+    DEFAULT_AUTO_TTL_SECS,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -63,16 +64,21 @@ impl ModelRegistry {
     /// refreshed: a stale entry costs a failed open, not a network delay.
     ///
     /// # Errors
-    /// Propagates static model registry errors.
+    /// Propagates static model registry errors, and returns [`Error::Config`]
+    /// when an enabled `auto_models.exclude` entry is not a valid regular expression.
     pub fn load_with_cache(config: &Config) -> Result<Self> {
         let mut augmented = config.clone();
         if let Ok(cache_path) = state::discovery_cache_path() {
             let cached = read_auto_cache(&cache_path).unwrap_or_default();
             for (name, pcfg) in &mut augmented.providers {
-                let enabled = pcfg.auto_models.as_ref().is_some_and(|am| am.enabled);
-                if let (true, Some(entry)) = (enabled, cached.get(name)) {
-                    inject_discovered(&mut pcfg.models, &entry.entries);
-                }
+                let Some(am) = pcfg.auto_models.as_ref().filter(|am| am.enabled) else {
+                    continue;
+                };
+                let excluded = exclude_patterns(name, &am.exclude)?;
+                let Some(entry) = cached.get(name) else {
+                    continue;
+                };
+                inject_discovered(&mut pcfg.models, &excluded, &entry.entries);
             }
         }
         Self::load(&augmented)
@@ -87,8 +93,9 @@ impl ModelRegistry {
     /// contributes only its static models.
     /// # Errors
     /// Returns [`Error::ProviderTransport`] on a transport failure that is
-    /// not covered by the cache fallback, or [`Error::Io`] / [`Error::State`]
-    /// on cache write failure.
+    /// not covered by the cache fallback, [`Error::Io`] / [`Error::State`] on
+    /// cache write failure, or [`Error::Config`] when an `auto_models.exclude`
+    /// entry is not a valid regular expression.
     pub async fn load_async(config: &Config) -> Result<Self> {
         let mut augmented = config.clone();
         let cache_path = state::discovery_cache_path()?;
@@ -106,12 +113,13 @@ impl ModelRegistry {
                 continue;
             }
             let am = am.clone();
+            let excluded = exclude_patterns(name, &am.exclude)?;
             let ttl = Duration::from_secs(am.ttl_seconds.unwrap_or(DEFAULT_AUTO_TTL_SECS));
 
             if let Some(cd) = cached.get(name) {
                 let age = Duration::from_millis(now.saturating_sub(cd.fetched_at));
                 if age < ttl {
-                    inject_discovered(&mut pcfg.models, &cd.entries);
+                    inject_discovered(&mut pcfg.models, &excluded, &cd.entries);
                     continue;
                 }
             }
@@ -126,11 +134,11 @@ impl ModelRegistry {
                             entries: entries.clone(),
                         },
                     );
-                    inject_discovered(&mut pcfg.models, &entries);
+                    inject_discovered(&mut pcfg.models, &excluded, &entries);
                 }
                 Err(remote_err) => {
                     if let Some(cd) = cached.get(name) {
-                        inject_discovered(&mut pcfg.models, &cd.entries);
+                        inject_discovered(&mut pcfg.models, &excluded, &cd.entries);
                     } else {
                         tracing::debug!(
                             provider = %name,
@@ -385,7 +393,9 @@ fn join_base_url(base: Option<&str>, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::auto::{inject_discovered, parse_auto_models, read_auto_cache, write_auto_cache};
+    use super::auto::{
+        exclude_patterns, inject_discovered, parse_auto_models, read_auto_cache, write_auto_cache,
+    };
 
     use super::*;
     use lofi_types::{
@@ -472,6 +482,44 @@ mod tests {
         }
     }
 
+    fn auto_models(exclude: &[&str]) -> AutoModelsConfig {
+        AutoModelsConfig {
+            enabled: true,
+            auth: true,
+            models_url: Some("http://127.0.0.1:1/v1/models".to_string()),
+            path: "data".to_string(),
+            exclude: exclude.iter().map(|p| (*p).to_string()).collect(),
+            api_type_field: None,
+            api_type_mappings: HashMap::new(),
+            field_mappings: FieldMappings::default(),
+            thinking_levels: Vec::new(),
+            thinking_level: None,
+            service_tiers: Vec::new(),
+            service_tier: None,
+            ttl_seconds: None,
+        }
+    }
+
+    /// Write `cache` as the discovery file of a fresh state directory, run
+    /// `f` against that directory, then restore `XDG_STATE_HOME`.
+    fn with_discovery_cache<T>(
+        cache: &HashMap<String, CachedDiscovery>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", dir.path());
+        let cache_path = crate::state::discovery_cache_path().unwrap();
+        write_auto_cache(&cache_path, cache).unwrap();
+        let out = f();
+        match prev {
+            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        out
+    }
+
     #[test]
     fn static_models_built_from_each_provider() {
         let mut providers = IndexMap::new();
@@ -513,7 +561,8 @@ mod tests {
         discovered.context_window = Some(128_000);
         discovered.input_price = Some(0.005);
         let entries = vec![("gpt-4o".to_string(), discovered)];
-        inject_discovered(&mut models, &entries);
+        let excluded = exclude_patterns("openai", &[]).unwrap();
+        inject_discovered(&mut models, &excluded, &entries);
         let m = models.get("gpt-4o").unwrap();
         assert_eq!(m.thinking_levels, vec![ThinkingLevel::Medium]);
         assert_eq!(m.name.as_deref(), Some("GPT-4o"));
@@ -529,7 +578,8 @@ mod tests {
         let mut discovered = mc_named("gpt-4o", "GPT-4o").1;
         discovered.context_window = Some(128_000);
         let entries = vec![("gpt-4o".to_string(), discovered)];
-        inject_discovered(&mut models, &entries);
+        let excluded = exclude_patterns("openai", &[]).unwrap();
+        inject_discovered(&mut models, &excluded, &entries);
         let m = models.get("gpt-4o").unwrap();
         assert_eq!(m.name.as_deref(), Some("Custom"));
         assert_eq!(m.context_window, Some(64_000));
@@ -539,12 +589,50 @@ mod tests {
     fn inject_discovered_appends_new_ids() {
         let mut models = models(&["gpt-4o"]);
         let entries = vec![("claude".to_string(), mc_named("claude", "Claude").1)];
-        inject_discovered(&mut models, &entries);
+        let excluded = exclude_patterns("openai", &[]).unwrap();
+        inject_discovered(&mut models, &excluded, &entries);
         assert!(models.contains_key("claude"));
         assert_eq!(
             models.get("claude").unwrap().name.as_deref(),
             Some("Claude")
         );
+    }
+
+    #[test]
+    fn inject_discovered_skips_excluded_ids() {
+        let mut map = models(&["chat"]);
+        let entries = vec![
+            mc_named("chat", "Chat"),
+            mc_named("tts-1", "TTS"),
+            mc_named("tts-1-hd", "TTS HD"),
+            mc_named("text-embedding-3-small", "Embedding"),
+            mc_named("whisper-1", "Whisper"),
+        ];
+        let excluded =
+            exclude_patterns("openai", &["^tts-1$".to_string(), "embedding".to_string()]).unwrap();
+        inject_discovered(&mut map, &excluded, &entries);
+        let ids: Vec<&str> = map.keys().map(String::as_str).collect();
+        // `^tts-1$` anchors to the whole id, so `tts-1-hd` stays.
+        assert_eq!(ids, ["chat", "tts-1-hd", "whisper-1"]);
+        assert_eq!(map["chat"].name.as_deref(), Some("Chat"));
+    }
+
+    #[test]
+    fn inject_discovered_with_an_unmatched_exclude_pattern_keeps_every_id() {
+        let mut map = models(&[]);
+        let entries = vec![mc_named("chat", "Chat")];
+        let excluded = exclude_patterns("openai", &["^whisper-".to_string()]).unwrap();
+        inject_discovered(&mut map, &excluded, &entries);
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key("chat"));
+    }
+
+    #[test]
+    fn exclude_patterns_reject_an_invalid_pattern() {
+        let error = exclude_patterns("local", &["foo[".to_string()]).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("local"), "{message}");
+        assert!(message.contains("foo["), "{message}");
     }
 
     #[test]
@@ -820,6 +908,7 @@ mod tests {
             auth: true,
             models_url: None,
             path: "data".to_string(),
+            exclude: Vec::new(),
             api_type_field: Some("preferred_api".to_string()),
             api_type_mappings: HashMap::from([("messages".to_string(), Api::AnthropicMessages)]),
             field_mappings: FieldMappings::default(),
@@ -864,6 +953,7 @@ mod tests {
             auth: true,
             models_url: None,
             path: "data".to_string(),
+            exclude: Vec::new(),
             api_type_field: None,
             api_type_mappings: HashMap::new(),
             field_mappings: FieldMappings::default(),
@@ -895,6 +985,7 @@ mod tests {
             auth: true,
             models_url: None,
             path: "data".to_string(),
+            exclude: Vec::new(),
             api_type_field: None,
             api_type_mappings: HashMap::new(),
             field_mappings: FieldMappings::default(),
@@ -933,6 +1024,7 @@ mod tests {
             auth: true,
             models_url: None,
             path: "data".to_string(),
+            exclude: Vec::new(),
             api_type_field: None,
             api_type_mappings: HashMap::new(),
             field_mappings: FieldMappings::default(),
@@ -978,6 +1070,7 @@ mod tests {
             auth: true,
             models_url: Some("http://127.0.0.1:1/v1/models".to_string()),
             path: "data".to_string(),
+            exclude: Vec::new(),
             api_type_field: None,
             api_type_mappings: HashMap::new(),
             field_mappings: FieldMappings::default(),
@@ -1027,6 +1120,7 @@ mod tests {
             auth: true,
             models_url: None,
             path: "data".to_string(),
+            exclude: Vec::new(),
             api_type_field: None,
             api_type_mappings: HashMap::new(),
             field_mappings: FieldMappings::default(),
@@ -1051,5 +1145,97 @@ mod tests {
             Some(v) => std::env::set_var("XDG_STATE_HOME", v),
             None => std::env::remove_var("XDG_STATE_HOME"),
         }
+    }
+
+    #[test]
+    fn load_with_cache_hides_excluded_discovered_ids() {
+        let mut cache = HashMap::new();
+        cache.insert(
+            "local".to_string(),
+            CachedDiscovery {
+                fetched_at: auto::now_ms(),
+                entries: vec![
+                    mc_named("chat", "Chat"),
+                    mc_named("tts-1", "TTS"),
+                    mc_named("text-embedding-3-small", "Embedding"),
+                ],
+            },
+        );
+        let mut p = pcfg(Api::OpenAiCompletions, models(&["text-embedding-3-small"]));
+        p.auto_models = Some(auto_models(&["^tts-1$", "^text-embedding-"]));
+        let mut providers = IndexMap::new();
+        providers.insert("local".to_string(), p);
+        let cfg = config_with(providers);
+
+        with_discovery_cache(&cache, || {
+            let reg = ModelRegistry::load_with_cache(&cfg).unwrap();
+            assert!(reg.resolve("local/tts-1").is_none());
+            assert!(!reg.choices().iter().any(|c| c.id == "tts-1"));
+            assert!(!reg.list_models_print().contains("tts-1"));
+            // Exclusion drops only discovered entries, so the static entry
+            // with a matching id still resolves and lists.
+            assert!(reg.resolve("local/text-embedding-3-small").is_some());
+            assert!(reg
+                .choices()
+                .iter()
+                .any(|c| c.id == "text-embedding-3-small"));
+        });
+    }
+
+    #[test]
+    fn load_with_cache_excludes_a_stale_entry_and_keeps_it_cached() {
+        let mut cache = HashMap::new();
+        cache.insert(
+            "local".to_string(),
+            CachedDiscovery {
+                // Stale timestamp: exclusion applies without waiting for a
+                // refresh, and without any fetch.
+                fetched_at: 0,
+                entries: vec![mc_named("tts-1", "TTS")],
+            },
+        );
+        let mut p = pcfg(Api::OpenAiCompletions, IndexMap::new());
+        p.auto_models = Some(auto_models(&["^tts-"]));
+        let mut providers = IndexMap::new();
+        providers.insert("local".to_string(), p);
+        let cfg = config_with(providers);
+
+        with_discovery_cache(&cache, || {
+            let reg = ModelRegistry::load_with_cache(&cfg).unwrap();
+            assert!(reg.resolve("local/tts-1").is_none());
+
+            let cache_path = crate::state::discovery_cache_path().unwrap();
+            let on_disk = read_auto_cache(&cache_path).unwrap();
+            assert_eq!(on_disk["local"].entries[0].0, "tts-1");
+
+            let mut restored = cfg.clone();
+            let am = restored
+                .providers
+                .get_mut("local")
+                .unwrap()
+                .auto_models
+                .as_mut()
+                .unwrap();
+            am.exclude.clear();
+            let reg = ModelRegistry::load_with_cache(&restored).unwrap();
+            assert!(reg.resolve("local/tts-1").is_some());
+        });
+    }
+
+    #[test]
+    fn load_with_cache_rejects_an_invalid_exclude_pattern() {
+        let cache = HashMap::new();
+        let mut p = pcfg(Api::OpenAiCompletions, IndexMap::new());
+        p.auto_models = Some(auto_models(&["foo["]));
+        let mut providers = IndexMap::new();
+        providers.insert("local".to_string(), p);
+        let cfg = config_with(providers);
+
+        with_discovery_cache(&cache, || {
+            let error = ModelRegistry::load_with_cache(&cfg).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("local"), "{message}");
+            assert!(message.contains("foo["), "{message}");
+        });
     }
 }

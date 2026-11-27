@@ -584,6 +584,7 @@ mod tests {
                     auth: true,
                     models_url: Some(format!("http://{addr}/v1/models")),
                     path: "data".to_string(),
+                    exclude: Vec::new(),
                     api_type_field: None,
                     api_type_mappings: HashMap::new(),
                     field_mappings: FieldMappings::default(),
