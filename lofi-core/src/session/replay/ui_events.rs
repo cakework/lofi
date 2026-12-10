@@ -93,6 +93,8 @@ fn replay_visible_events(visible: &[&SessionEvent], mut emit: impl FnMut(AgentEv
                                         .get(tool_use_id.as_str())
                                         .copied()
                                         .unwrap_or(0),
+                                    // The transcript keeps no refusal flag.
+                                    refused: false,
                                 });
                             }
                         }
@@ -185,6 +187,8 @@ fn replay_visible_events(visible: &[&SessionEvent], mut emit: impl FnMut(AgentEv
                                     .get(tool_use_id.as_str())
                                     .copied()
                                     .unwrap_or(0),
+                                // The transcript keeps no refusal flag.
+                                refused: false,
                             });
                         }
                     }

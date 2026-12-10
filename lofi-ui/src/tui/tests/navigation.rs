@@ -896,6 +896,7 @@ fn tail_result_expansion_focuses_its_last_row() {
         result: serde_json::json!({"value": value}).to_string(),
         is_error: false,
         elapsed_ms: 1,
+        refused: false,
     });
     let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
     a.apply_event(AgentEvent::Text("tail detail answer marker".to_string()));
@@ -1063,6 +1064,7 @@ fn focused_detail_row_shows_a_cursor_cell_in_navigate() {
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let key = DetailKey::Exec(detail_block_id(0, 0));
     let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
@@ -1132,6 +1134,7 @@ copy detail two"
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let key = DetailKey::Exec(detail_block_id(0, 0));
     let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();

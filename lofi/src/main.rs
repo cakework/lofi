@@ -1,5 +1,6 @@
 mod cli;
 mod print;
+mod print_stream;
 mod print_summary;
 
 #[tokio::main(flavor = "current_thread")]

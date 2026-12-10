@@ -96,7 +96,7 @@ impl BuiltinTools {
         // only what would otherwise run or prompt. The backgrounding deny
         // has no opt-out: it stays a refusal with and without steering.
         if steer && decision.action != lofi_types::PolicyAction::Deny {
-            if let Some(msg) = super::steer::refusal_for(cmd, &self.session.shell_policy.wrappers) {
+            if let Some(msg) = super::steer::refusal_for_policy(cmd, &self.session.shell_policy) {
                 return Some(self.blocked_result(cmd, &msg));
             }
         }
@@ -208,11 +208,13 @@ impl BuiltinTools {
         })
     }
 
-    /// The one refusal path: count the call for the run's report, then build
-    /// the result that says policy held the command back. A steering refusal
-    /// does not come through here: it names its own opt-out instead.
+    /// The one refusal path: count the call for the run's report and for the
+    /// exec call it ran in, then build the result that says policy held the
+    /// command back. A steering refusal does not come through here: it names
+    /// its own opt-out instead.
     fn refuse(&self, cmd: &str, output: &str) -> Value {
         self.session.refused.record();
+        self.refused.record();
         self.blocked_result(cmd, output)
     }
 
@@ -751,6 +753,7 @@ mod tests {
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
+            steer: Vec::new(),
             wrappers: std::collections::HashMap::new(),
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
@@ -781,6 +784,7 @@ mod tests {
                 match_str: "cargo".to_string(),
                 mode: lofi_types::MatchMode::Prefix,
             }],
+            steer: Vec::new(),
             wrappers: std::collections::HashMap::new(),
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
@@ -803,9 +807,11 @@ mod tests {
         // it is not a policy refusal the run's count should report.
         assert!(tools.check_policy("sleep 30", true).await.is_some());
         assert_eq!(tools.session.refused.get(), 0);
+        assert_eq!(tools.refused.get(), 0);
 
         assert!(tools.check_policy("cargo --version", true).await.is_some());
         assert_eq!(tools.session.refused.get(), 1);
+        assert_eq!(tools.refused.get(), 1);
     }
 
     #[tokio::test]

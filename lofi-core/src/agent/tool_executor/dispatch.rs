@@ -33,6 +33,7 @@ async fn reject(
             result: content.clone(),
             is_error: true,
             elapsed_ms,
+            refused: false,
         },
     )
     .await
@@ -379,6 +380,7 @@ impl ToolExecutor {
                         >
                 }) as lofi_code::SubagentFn
             });
+            let refused = lofi_code::policy::RefusalCount::default();
             let exec_ctx = ExecCtx {
                 session: self.tool_session(),
                 strings,
@@ -409,6 +411,7 @@ impl ToolExecutor {
                     }),
                 on_job_acquired: on_job_acquired.clone(),
                 subagent: subagent.clone(),
+                refused: refused.clone(),
             };
             let outcome = self
                 .sandbox_worker()
@@ -576,6 +579,7 @@ impl ToolExecutor {
                     result: content.clone(),
                     is_error,
                     elapsed_ms,
+                    refused: refused.get() > 0,
                 },
             )
             .await

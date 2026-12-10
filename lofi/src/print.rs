@@ -6,6 +6,16 @@ use lofi_error::{Error, Result};
 
 use crate::print_summary::PrintSummary;
 
+/// What a print-mode run writes to stdout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum OutputFormat {
+    /// Assistant text only
+    #[default]
+    Text,
+    /// One JSON object per event, one per line
+    Jsonl,
+}
+
 /// Where a print-mode run keeps its transcript.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum PrintSession {
@@ -33,6 +43,9 @@ pub(crate) struct PrintOptions {
     pub(crate) session: PrintSession,
     /// Approval mode this run starts in; `None` keeps the configured mode.
     pub(crate) approval: Option<lofi_types::BashApprovalMode>,
+    pub(crate) output: OutputFormat,
+    /// Session store root for this run; `None` keeps the shared store.
+    pub(crate) session_dir: Option<PathBuf>,
 }
 
 impl PrintOptions {
@@ -47,6 +60,8 @@ impl PrintOptions {
             summary: None,
             session: PrintSession::None,
             approval: None,
+            output: OutputFormat::Text,
+            session_dir: None,
         }
     }
 
@@ -76,6 +91,21 @@ impl PrintOptions {
         self
     }
 
+    /// Write the run to stdout in `format`.
+    #[must_use]
+    pub(crate) fn with_output(mut self, format: OutputFormat) -> Self {
+        self.output = format;
+        self
+    }
+
+    /// Keep this run's session store under `dir` instead of the shared one.
+    /// It asks for no transcript by itself.
+    #[must_use]
+    pub(crate) fn with_session_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.session_dir = Some(dir.into());
+        self
+    }
+
     /// Start a new session for this run.
     #[must_use]
     pub(crate) fn with_session(mut self) -> Self {
@@ -99,12 +129,27 @@ impl PrintOptions {
 }
 
 /// Drives one turn of the selected backend and writes its events to stdio.
-/// - `AgentEvent::Text` deltas go to stdout;
+/// - `AgentEvent::Text` deltas go to stdout, or every event the stream
+///   encodes as one JSON object per line in the `jsonl` format;
 /// - errors and tool markers go to stderr, so stdout stays pipeable.
 /// # Errors
 /// Propagates config, model resolution and turn errors. A run that fails
 /// still writes its summary record.
 pub(crate) async fn run_print(opts: PrintOptions) -> Result<()> {
+    // A stream reader learns a run failed only from its last line, so every
+    // failure ends the stream that way, including a summary that cannot be
+    // opened or written.
+    let jsonl = opts.output == OutputFormat::Jsonl;
+    let result = run_print_inner(opts).await;
+    if let (true, Err(error)) = (jsonl, &result) {
+        let line = crate::print_stream::error(&error.to_string());
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
+    result
+}
+
+/// Runs the turn and writes its record, without the stream's closing line.
+async fn run_print_inner(opts: PrintOptions) -> Result<()> {
     let started = std::time::Instant::now();
     // Open the record before the run: a path that cannot be written must
     // fail before the run costs anything.
@@ -181,11 +226,17 @@ fn open_transcript(
     model: &lofi_types::RunModel,
     system_prompt: &str,
 ) -> Result<Option<PrintTranscript>> {
-    use lofi_core::session::{replay, sink::SessionSink};
+    use lofi_core::session::{replay, sink::SessionSink, store::SessionStore};
+    // A run without a session flag opens no store, so --session-dir alone
+    // writes nothing.
+    let store = || match &opts.session_dir {
+        Some(dir) => Ok(SessionStore::new(dir.clone())),
+        None => SessionStore::open(),
+    };
     match &opts.session {
         PrintSession::None => Ok(None),
         PrintSession::Resume(id) => {
-            let (sink, cursor, snapshot) = SessionSink::resume_by_id(&opts.root, id)?;
+            let (sink, cursor, snapshot) = SessionSink::resume_by_id_in(store()?, &opts.root, id)?;
             let history =
                 replay::history_from_index(&cursor, &snapshot.index, snapshot.history_start)?;
             Ok(Some(PrintTranscript {
@@ -194,7 +245,7 @@ fn open_transcript(
                 history,
             }))
         }
-        PrintSession::Continue => match SessionSink::resume_last(&opts.root)? {
+        PrintSession::Continue => match SessionSink::resume_last_in(store()?, &opts.root)? {
             Some((sink, cursor, snapshot)) => {
                 let history =
                     replay::history_from_index(&cursor, &snapshot.index, snapshot.history_start)?;
@@ -206,18 +257,29 @@ fn open_transcript(
             }
             // --continue with nothing to continue starts a session, the way
             // it starts the TUI on a fresh transcript.
-            None => Ok(Some(fresh_transcript(&opts.root, model, system_prompt)?)),
+            None => Ok(Some(fresh_transcript(
+                store()?,
+                &opts.root,
+                model,
+                system_prompt,
+            )?)),
         },
-        PrintSession::Fresh => Ok(Some(fresh_transcript(&opts.root, model, system_prompt)?)),
+        PrintSession::Fresh => Ok(Some(fresh_transcript(
+            store()?,
+            &opts.root,
+            model,
+            system_prompt,
+        )?)),
     }
 }
 
 fn fresh_transcript(
+    store: lofi_core::session::store::SessionStore,
     root: &std::path::Path,
     model: &lofi_types::RunModel,
     system_prompt: &str,
 ) -> Result<PrintTranscript> {
-    let mut sink = lofi_core::session::sink::SessionSink::open(root)?;
+    let mut sink = lofi_core::session::sink::SessionSink::with_store(store, root, None);
     let cursor = sink.cursor_or_create(model, system_prompt)?;
     Ok(PrintTranscript {
         _sink: sink,
@@ -284,8 +346,15 @@ async fn run_print_turn(
     let mut request =
         lofi_core::TurnRequest::prompt(opts.prompt.clone(), lofi_types::PromptKind::User);
     loop {
-        let segment =
-            run_print_segment(agent.as_ref(), &mut messages, request, cursor, summary).await?;
+        let segment = run_print_segment(
+            agent.as_ref(),
+            &mut messages,
+            request,
+            cursor,
+            summary,
+            opts.output == OutputFormat::Jsonl,
+        )
+        .await?;
         match lifecycle.after_turn_segment(
             &mut messages,
             &segment.turn,
@@ -299,7 +368,11 @@ async fn run_print_turn(
                 request = lofi_core::TurnRequest::continue_turn();
             }
             lofi_core::CompactionAction::Failed(error) => {
-                let _ = std::io::stdout().write_all(b"\n");
+                // The event stream names this failure in its closing error
+                // line instead.
+                if opts.output == OutputFormat::Text {
+                    let _ = std::io::stdout().write_all(b"\n");
+                }
                 eprintln!("error: {error}");
                 return Err(error);
             }
@@ -338,6 +411,7 @@ async fn run_print_segment(
     request: lofi_core::TurnRequest,
     cursor: Option<&lofi_core::session::store::SessionCursor>,
     summary: &std::cell::RefCell<PrintSummary>,
+    jsonl: bool,
 ) -> Result<SegmentOutcome> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(64);
 
@@ -359,6 +433,7 @@ async fn run_print_segment(
     let consumer = async {
         let mut stdout = std::io::stdout().lock();
         let mut stderr = std::io::stderr().lock();
+        let mut discard = std::io::sink();
         let mut last_usage: Option<lofi_types::Usage> = None;
         let mut observed_window: Option<u64> = None;
         loop {
@@ -366,8 +441,16 @@ async fn run_print_segment(
                 break;
             };
             summary.borrow_mut().note(&ev);
+            let line = if jsonl {
+                crate::print_stream::encode(&ev)
+            } else {
+                None
+            };
+            // The event stream owns stdout: a bare line of text would break
+            // its one object per line. Stderr reads the same in both formats.
+            let text: &mut dyn Write = if jsonl { &mut discard } else { &mut stdout };
             let write_res: std::io::Result<()> = match ev {
-                AgentEvent::Text(delta) => stdout.write_all(delta.as_bytes()),
+                AgentEvent::Text(delta) => text.write_all(delta.as_bytes()),
                 AgentEvent::RoundUsage { usage, .. } => {
                     last_usage = Some(usage);
                     Ok(())
@@ -403,7 +486,7 @@ async fn run_print_segment(
                         Ok(())
                     } else {
                         // The turn already finished with its final text.
-                        stdout.write_all(b"\n")
+                        text.write_all(b"\n")
                     }
                 }
                 AgentEvent::RetryStart {
@@ -421,17 +504,21 @@ async fn run_print_segment(
                 AgentEvent::ToolInput { code, .. } => writeln!(stderr, "{code}"),
                 AgentEvent::TurnEnd { usage, .. } => {
                     last_usage = Some(usage);
-                    stdout.write_all(b"\n")
+                    text.write_all(b"\n")
                 }
                 AgentEvent::TurnFailed { error, .. } => {
-                    let _ = stdout.write_all(b"\n");
+                    let _ = text.write_all(b"\n");
                     writeln!(stderr, "error: {error}")
                 }
                 AgentEvent::TurnCancelled { .. } => {
-                    let _ = stdout.write_all(b"\n");
+                    let _ = text.write_all(b"\n");
                     writeln!(stderr, "Operation aborted")
                 }
-            };
+            }
+            .and_then(|()| match line {
+                Some(line) => writeln!(stdout, "{line}"),
+                None => Ok(()),
+            });
             if let Err(e) = write_res {
                 // Close the receive side so agent sends fail immediately
                 // instead of filling the bounded channel and blocking

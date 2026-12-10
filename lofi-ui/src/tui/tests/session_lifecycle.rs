@@ -773,12 +773,14 @@ fn tool_input_and_end_land_under_matching_id() {
         result: "r2".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     a.apply_event(AgentEvent::ToolEnd {
         id: "t1".to_string(),
         result: "r1".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let blocks = &a.transcript.turns[0].blocks;
     let Block::Tool(t1) = &blocks[0] else {
@@ -878,6 +880,7 @@ fn round_commit_releases_hidden_exec_result() {
         result: durable_result.into(),
         is_error: false,
         elapsed_ms: 1,
+        refused: false,
     });
     let block_count = a.transcript.turns[0].blocks.len();
 

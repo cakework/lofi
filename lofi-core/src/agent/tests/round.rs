@@ -150,6 +150,53 @@ async fn run_once_tool_call_executes_and_appends_result() {
 }
 
 #[tokio::test]
+async fn a_refusal_in_the_second_call_of_a_round_stays_with_that_call() {
+    let dir = tempdir().unwrap();
+    let call = |id: &str, code: &str| {
+        vec![
+            StreamingEvent::ToolUseStart {
+                id: id.to_string(),
+                name: "exec".to_string(),
+            },
+            StreamingEvent::ToolUseInputDelta {
+                id: id.to_string(),
+                delta: serde_json::json!({ "code": code, "description": "run code" }).to_string(),
+            },
+            StreamingEvent::ToolUseEnd { id: id.to_string() },
+        ]
+    };
+    let mut round = call("first", "return 1");
+    round.extend(call(
+        "second",
+        "return await lofi.bash({ cmd: 'printf ran > refused.txt' })",
+    ));
+    round.push(StreamingEvent::Done {
+        usage: Usage::default(),
+        stop_reason: Some(lofi_types::StopReason::ToolUse),
+    });
+    let agent = agent_with(vec![round, final_round()], dir.path());
+    agent
+        .executor
+        .policy_override()
+        .set(Some(lofi_types::BashApprovalMode::DenyAll));
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(64);
+
+    agent.run("go".to_string(), tx).await.unwrap();
+
+    let mut ends = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::ToolEnd { id, refused, .. } = event {
+            ends.push((id, refused));
+        }
+    }
+    assert!(!dir.path().join("refused.txt").exists());
+    assert_eq!(
+        ends,
+        vec![("first".to_string(), false), ("second".to_string(), true)]
+    );
+}
+
+#[tokio::test]
 async fn run_once_exec_without_return_reports_success_and_logs() {
     let dir = tempdir().unwrap();
     let agent = agent_with(vec![exec_round("print('done')")], dir.path());

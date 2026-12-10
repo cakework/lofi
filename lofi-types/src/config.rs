@@ -287,6 +287,19 @@ pub struct CommandEntry {
     pub mode: MatchMode,
 }
 
+/// A `[[steer]]` rule: a command the `bash` tool refuses with a hint about
+/// the tool to use instead, unless the call sets `steer: false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteerEntry {
+    #[serde(rename = "match")]
+    pub match_str: String,
+    pub mode: MatchMode,
+    /// The body of the refusal. The tool renders it after `Steering: ` and
+    /// adds the `steer: false` opt-out line, so a hint does not repeat it.
+    pub hint: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WrapperKind {
@@ -489,6 +502,9 @@ pub struct ShellPolicyConfig {
     pub ask: Vec<CommandEntry>,
     #[serde(default)]
     pub deny: Vec<CommandEntry>,
+    /// `[[steer]]` rules. A matching `deny` rule wins over one of these.
+    #[serde(default)]
+    pub steer: Vec<SteerEntry>,
     #[serde(default)]
     pub wrappers: Vec<WrapperRuleConfig>,
     #[serde(default)]

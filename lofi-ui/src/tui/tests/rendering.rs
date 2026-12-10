@@ -36,6 +36,7 @@ fn failed_exec_settles_pending_native_tools() {
         result: "sandbox error: timed out".into(),
         is_error: true,
         elapsed_ms: 1,
+        refused: false,
     });
     let Block::Tool(exec) = &a.transcript.turns[0].blocks[0] else {
         panic!("expected exec")
@@ -420,6 +421,7 @@ fn exec_keeps_left_gutter_without_tile_or_vertical_padding() {
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let cx = Cx {
         app: &a,
@@ -720,6 +722,7 @@ fn render_tree_smoke() {
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     // Turn is done (run not active): must not panic and must render.
     let text = render_turns(&a, 80);
@@ -803,6 +806,7 @@ fn empty_text_blocks_leave_no_gap() {
         result: "{\"value\":1}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let text = render_turns(&a, 80);
     let blanks: Vec<bool> = text

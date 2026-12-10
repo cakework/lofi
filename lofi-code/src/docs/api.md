@@ -143,7 +143,7 @@ stderr are merged.
   remaining time, whichever is smaller. A command that would start with no
   time left is reported as a timeout instead of running.
 - `steer` (boolean, optional) — set `false` to run the command without
-  steering refusals (default `true`).
+  steering refusals, configured or built-in (default `true`).
 
 **Returns:** `{ ok, output, code, command, directory, signal, duration_ms,
 status }`. `code` is the exit status (null when a signal, a deadline or a
@@ -171,11 +171,18 @@ backgrounding is always refused with no opt-out: the refusal names
 Matching uses the parsed command, not a substring: leading `NAME=value`
 words and argv wrappers (`env`, `sudo`, `nice`, ...) are unwrapped, so
 `env claude` is refused like `claude` and `sleep -- 5` is refused like
-`sleep 5`. A wrapper that takes a shell program (`sh -c '...'`) is not
-matched through. Configured policy rules always apply. Steering is a
-`bash` tool behavior: `jobSpawn` runs its command without steering and
-still refuses bare `&`, dropping the `jobSpawn` suggestion because the
-caller already uses it.
+`sleep 5`. For the built-in patterns only, a wrapper that takes a shell
+program (`sh -c '...'`) is not matched through. Configured `[[steer]]` rules
+in `policy.toml` are checked first and match like the approval rules: a rule
+that names `git` refuses `git status`, and a rule that matches a built-in
+command replaces that command's hint. A configured match anywhere in the
+command wins, so `claude -p x && git status` reports the `git` rule. Leading
+`NAME=value` words are removed before a steering rule matches, so
+`GIT_PAGER=cat git log` is steered; approval rules keep them. A
+`deny` rule wins over steering. Configured policy rules always apply:
+`steer: false` turns off steering only. Steering is a `bash` tool behavior:
+`jobSpawn` runs its command without steering and still refuses bare `&`,
+dropping the `jobSpawn` suggestion because the caller already uses it.
 
 ## lofi.jobSpawn({ cmd, tty?, cols?, rows?, idleMs?, timeoutMs?, notify?, notifyIntervalMs? })
 

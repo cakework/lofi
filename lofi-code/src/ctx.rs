@@ -418,6 +418,9 @@ pub struct ExecCtx {
     /// (nested subagent sandboxes, tests); `lofi.subagent` stays bound and
     /// reports the context as unavailable.
     pub subagent: Option<SubagentFn>,
+    /// Bash calls the shell policy held back in this call alone, for the
+    /// caller to read once the call ends.
+    pub refused: crate::policy::RefusalCount,
 }
 
 impl ExecCtx {
@@ -435,6 +438,7 @@ impl ExecCtx {
             approval_timeout: None,
             on_job_acquired: None,
             subagent: None,
+            refused: crate::policy::RefusalCount::default(),
         }
     }
 }

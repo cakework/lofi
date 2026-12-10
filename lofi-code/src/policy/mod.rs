@@ -55,9 +55,9 @@ impl PolicyOverride {
     }
 }
 
-/// Shared count of bash calls the shell policy held back in one run. The
-/// executor owns one, every tool session of the run gets a clone, and a print
-/// run reads it when the run ends.
+/// Shared count of bash calls the shell policy held back. The executor owns
+/// one for the run, which every tool session shares and a print run reads
+/// when the run ends. Each exec call also gets its own, on its `ExecCtx`.
 #[derive(Debug, Clone, Default)]
 pub struct RefusalCount(std::sync::Arc<std::sync::atomic::AtomicU64>);
 

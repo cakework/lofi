@@ -65,6 +65,10 @@ pub enum AgentEvent {
         result: String,
         is_error: bool,
         elapsed_ms: u64,
+        /// The shell policy held back a command of this call. The run's
+        /// shared count cannot attribute one: calls overlap, and a subagent
+        /// counts into it too. Replay leaves it false.
+        refused: bool,
     },
     NativeToolStart {
         parent: String,

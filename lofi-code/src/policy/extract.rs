@@ -197,7 +197,7 @@ fn is_assignment(word: &str) -> bool {
 
 /// A `NAME=value` word the shell applies to one command. A shell name is
 /// required: `foo-bar=x` names a command, it is not an assignment.
-fn is_command_assignment(word: &str) -> bool {
+pub(crate) fn is_command_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };

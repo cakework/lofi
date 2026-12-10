@@ -505,6 +505,7 @@ fn resize_keeps_nav_cursor_on_exec_header_across_wrap() {
         result: "  1 - Accept prompt model thinking workspace output_limit\n  2 - Default to interactive".to_string(),
         is_error: false,
         elapsed_ms: 100,
+        refused: false,
     });
     a.apply_event(AgentEvent::ToolStart {
         id: "e2".to_string(),
@@ -520,6 +521,7 @@ fn resize_keeps_nav_cursor_on_exec_header_across_wrap() {
         result: "done".to_string(),
         is_error: false,
         elapsed_ms: 50,
+        refused: false,
     });
     a.apply_event(AgentEvent::TurnEnd {
         model: "m · medium".into(),

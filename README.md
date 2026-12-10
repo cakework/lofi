@@ -41,6 +41,8 @@ You can combine the flags below with interactive sessions or `--print` runs. Fla
 | `--session` | With `--print`, save a transcript so a later run can resume it. |
 | `--summary <FILE>` | With `--print`, write one JSON summary record of the run to `<FILE>`. |
 | `--approval <MODE>` | With `--print`, set the bash approval mode to `ask`, `ask-auto`, `allow-all`, or `deny`, overriding `[bash] approval`. |
+| `--output-format <FORMAT>` | With `--print`, write stdout as `text` (the default, assistant text only) or `jsonl` (one JSON event per line). |
+| `--session-dir <DIR>` | With `--print`, keep the session store under `<DIR>` instead of the state directory. This flag does not save a transcript by itself. |
 
 ### Subcommands
 
@@ -68,6 +70,8 @@ lofi --print "Fix the failing test" --session
 lofi --print "Now add a regression test" --resume 3f9a2c
 ```
 
+By default, transcripts go under `$HOME/.local/state/lofi`, which a run in a container loses. To keep them in a different directory, pass `--session-dir <DIR>` together with `--session`, `--continue`, or `--resume`. Then `--continue` and `--resume` look for sessions only under `<DIR>`. If `<DIR>` does not exist, Lofi creates it. Lofi sets `<DIR>` to mode 0700, so use a directory that holds only transcripts.
+
 ### Run summary
 
 Passing `--summary <FILE>` alongside `--print` writes one JSON summary object to `<FILE>` when the run ends, while leaving the assistant stream on stdout unchanged. Lofi writes this record even if setup fails before the first model round, which lets batch runners account for every invocation. However, if `SIGINT` or `SIGTERM` terminates the process, Lofi exits by that signal without writing a summary record. If a signal kills the run, do not read `<FILE>`, because it can be missing, truncated, or left over from a previous run.
@@ -92,6 +96,40 @@ lofi --print "Fix the failing test" --summary /tmp/run.json
 | `stop_reason` | Final provider stop reason when one was reported. |
 | `duration_ms` | Wall-clock run duration in milliseconds from process start to exit. |
 | `error` | Error message when the run failed, or `null` on completion. |
+
+### Event stream
+
+Passing `--output-format jsonl` alongside `--print` writes the run to stdout as JSON Lines (one JSON object per line). Stdout then holds the events and nothing else. Warnings, errors, tool markers, the session identifier, and the count of refused commands still go to stderr. Each object has a `type` field:
+
+| Type | Fields |
+| --- | --- |
+| `text`, `thinking` | `text`, one streamed chunk of the answer or the reasoning. |
+| `tool_start` | `id` and `name` of the tool call. |
+| `tool_input` | `id`, `code`, and `label` of the call. |
+| `tool_end` | `id`, `status` (`ok`, `error`, or `refused`), `result`, and `elapsed_ms`. |
+| `native_tool_start` | `parent`, `id`, `name`, and `args` of a `lofi.*` call inside a tool call. |
+| `native_tool_end` | `parent`, `id`, `result`, and `is_error` of that call. |
+| `round` | `usage` of the model round and the turn `cost` so far. |
+| `turn_end` | `model`, `usage` of the final round, `cost`, `stop_reason`, and `duration_ms`. |
+| `turn_failed` | `model`, `error`, `cost`, and `duration_ms`. |
+| `turn_cancelled` | `model`, `cost`, and `duration_ms`. |
+| `retry` | `attempt`, `max_attempts`, `delay_ms`, and `error` of a transport retry. |
+| `error`, `notice` | `message`. |
+
+The `model` and `usage` objects have the same shape as in the run summary. A `cost` is in USD. If the shell policy refuses a `bash` command of a tool call, that call ends with `status` set to `refused`. The script can return the refusal as a normal value, so `refused` does not depend on the call result. A refusal inside a subagent does not mark the parent call, so `refused_commands` can exceed the number of `refused` calls. A call that is refused and also fails reports `refused`, and its failure shows only in `result`. A `[[steer]]` rule is not a policy refusal, so it leaves the call `ok`, with the reason in its result as `"status":"blocked"`. If the run fails, the last line is an `error` object. For example:
+
+```sh
+lofi --print "Clean the build" --approval deny --output-format jsonl > run.jsonl
+```
+
+```json
+{"id":"call_1","name":"exec","type":"tool_start"}
+{"code":"return await lofi.bash({ cmd: \"rm -rf build\" });","id":"call_1","label":"Remove the build directory","type":"tool_input"}
+{"elapsed_ms":38,"id":"call_1","result":"{\"ok\":true,\"status\":\"completed\",\"value\":{\"code\":null,\"command\":\"rm -rf build\",\"directory\":\"/work/app\",\"duration_ms\":0,\"ok\":false,\"output\":\"blocked by session policy: deny all commands\",\"signal\":null,\"status\":\"blocked\"}}","status":"refused","type":"tool_end"}
+{"cost":0.0123,"type":"round","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":1840,"output_tokens":96}}
+{"text":"The shell policy refused the command.","type":"text"}
+{"cost":0.0123,"duration_ms":5321,"model":{"id":"claude-sonnet-4-5","provider":"anthropic","selected":"claude-sonnet-4-5","service_tier":"auto","thinking":"medium"},"stop_reason":"end_turn","type":"turn_end","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":1840,"output_tokens":96}}
+```
 
 ## Interactive TUI
 

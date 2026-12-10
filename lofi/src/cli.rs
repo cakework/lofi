@@ -5,7 +5,7 @@ use clap::Parser;
 use lofi_core::ModelRegistry;
 use lofi_ui::{run_interactive, InteractiveOptions};
 
-use crate::print::{run_print, PrintOptions};
+use crate::print::{run_print, OutputFormat, PrintOptions};
 
 #[derive(Parser, Debug)]
 #[allow(clippy::struct_excessive_bools)] // CLI flag struct
@@ -45,6 +45,12 @@ struct Cli {
     /// Set the bash approval mode for this run
     #[arg(long, value_name = "MODE", requires = "print", value_enum)]
     approval: Option<ApprovalMode>,
+    /// Write the print-mode run to stdout in this format; text when omitted
+    #[arg(long, value_name = "FORMAT", requires = "print", value_enum)]
+    output_format: Option<OutputFormat>,
+    /// Keep the print-mode session store under this directory
+    #[arg(long, value_name = "DIR", requires = "print")]
+    session_dir: Option<std::path::PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -314,8 +320,9 @@ async fn run_command(command: Command, root: &std::path::Path) -> anyhow::Result
 }
 
 fn policy_explain(cmd: &str) -> anyhow::Result<()> {
-    let decision =
+    let explanation =
         lofi_core::config_loader::evaluate_shell_policy(cmd).context("evaluate shell policy")?;
+    let decision = explanation.decision;
     let action_str = match decision.action {
         lofi_types::PolicyAction::Allow => "allow",
         lofi_types::PolicyAction::Ask => "ask",
@@ -329,6 +336,11 @@ fn policy_explain(cmd: &str) -> anyhow::Result<()> {
     }
     if let Some(matched) = &decision.matched_command {
         writeln!(out, "matched: {matched}")?;
+    }
+    // Deny wins over steering, so a denied command is explained by its deny
+    // rule alone and never by a steering rule it also matches.
+    if let Some(steer_rule) = &explanation.steer_rule {
+        writeln!(out, "steer: {steer_rule}")?;
     }
     Ok(())
 }
@@ -351,6 +363,12 @@ fn build_print_opts(
     }
     if let Some(path) = &cli.summary {
         opts = opts.with_summary(path.clone());
+    }
+    if let Some(format) = cli.output_format {
+        opts = opts.with_output(format);
+    }
+    if let Some(dir) = &cli.session_dir {
+        opts = opts.with_session_dir(dir.clone());
     }
     // Print mode never ignores a session flag: --resume and --continue mean
     // here what they mean interactively, and --no-session refuses both

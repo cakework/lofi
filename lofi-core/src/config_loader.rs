@@ -61,23 +61,30 @@ pub fn load_policy_or_default(path: &Path) -> Result<lofi_types::ShellPolicyConf
     // other file lands here as an ignored unknown key and vice versa.
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
+            let source = path.display().to_string();
             let content = std::fs::read_to_string(path)
                 .map_err(|e| Error::Config(format!("failed to read {}: {e}", path.display())))?;
             let mut doc: toml::Value = toml::from_str(&content)
                 .map_err(|e| Error::Config(format!("parse error in {}: {e}", path.display())))?;
-            reject_removed_keys(&doc, &path.display().to_string())?;
+            reject_removed_keys(&doc, &source)?;
             apply_env_overrides(&mut doc)?;
             // Only an override can set `mode` once the file is clean.
             reject_removed_keys(&doc, "policy env override")?;
-            doc.try_into()
-                .map_err(|e| Error::Config(format!("parse error in {}: {e}", path.display())))
+            let config: lofi_types::ShellPolicyConfig = doc
+                .try_into()
+                .map_err(|e| Error::Config(format!("parse error in {}: {e}", path.display())))?;
+            validate_steer_rules(&config, &source)?;
+            Ok(config)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut doc = toml::Value::Table(toml::Table::new());
             apply_env_overrides(&mut doc)?;
             reject_removed_keys(&doc, "policy env override")?;
-            doc.try_into()
-                .map_err(|e| Error::Config(format!("env override: {e}")))
+            let config: lofi_types::ShellPolicyConfig = doc
+                .try_into()
+                .map_err(|e| Error::Config(format!("env override: {e}")))?;
+            validate_steer_rules(&config, "policy env override")?;
+            Ok(config)
         }
         Err(e) => Err(Error::Config(format!(
             "policy path {}: {e}",
@@ -103,14 +110,61 @@ fn reject_removed_keys(doc: &toml::Value, source: &str) -> Result<()> {
     Ok(())
 }
 
+/// A `[[steer]]` rule the tool cannot render fails to load, so a bad rule is
+/// visible in `lofi policy explain` as well as in a session.
+///
+/// # Errors
+/// [`Error::Config`] naming the source and the offending rule.
+fn validate_steer_rules(config: &lofi_types::ShellPolicyConfig, source: &str) -> Result<()> {
+    for rule in &config.steer {
+        if rule.hint.trim().is_empty() {
+            return Err(Error::Config(format!(
+                "{source}: the `[[steer]]` rule for `{}` needs a `hint`",
+                rule.match_str
+            )));
+        }
+        if rule.hint.contains(lofi_code::tools::STEER_OPT_OUT) {
+            return Err(Error::Config(format!(
+                "{source}: the `[[steer]]` hint for `{}` repeats the opt-out line; lofi adds `{}` to every steering refusal",
+                rule.match_str,
+                lofi_code::tools::STEER_OPT_OUT
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What `lofi policy explain` reports: the decision, and the configured
+/// steering rule that matched when one did.
+pub struct PolicyExplanation {
+    pub decision: lofi_code::policy::Decision,
+    /// The `match` of the first `[[steer]]` rule that matched. `None` when no
+    /// configured rule matched, or when a deny rule wins instead.
+    pub steer_rule: Option<String>,
+}
+
 /// # Errors
 /// Returns configuration errors when the config or policy path cannot be
 /// resolved, read, or parsed.
-pub fn evaluate_shell_policy(command: &str) -> Result<lofi_code::policy::Decision> {
+pub fn evaluate_shell_policy(command: &str) -> Result<PolicyExplanation> {
     let config_path = user_config_path()?;
     let policy_path = policy_config_path(&config_path)?;
     let config = load_policy_or_default(&policy_path)?;
-    Ok(lofi_code::policy::defaults::resolve(&config).evaluate(command))
+    let policy = lofi_code::policy::defaults::resolve(&config);
+    let decision = policy.evaluate(command);
+    // A deny is authoritative and wins over steering, so only a command that
+    // would otherwise run or prompt is explained by a steering rule.
+    let steer_rule = if decision.action == lofi_types::PolicyAction::Deny {
+        None
+    } else {
+        policy
+            .steer_rule_for(command)
+            .map(|rule| rule.match_str.clone())
+    };
+    Ok(PolicyExplanation {
+        decision,
+        steer_rule,
+    })
 }
 
 /// This is the low-level primitive used by [`load_config`]; callers may also
@@ -630,6 +684,55 @@ mod tests {
         let text = load_policy_or_default(&path).unwrap_err().to_string();
         assert!(text.contains(&path.display().to_string()), "{text}");
         assert!(text.contains("`mode` was removed"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_steer_rule_without_a_hint_fails_to_load() {
+        let dir = std::env::temp_dir().join("lofi-policy-steer-hint-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.toml");
+        std::fs::write(
+            &path,
+            "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"  \"\n",
+        )
+        .unwrap();
+        let text = load_policy_or_default(&path).unwrap_err().to_string();
+        assert!(text.contains("needs a `hint`"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_steer_hint_that_repeats_the_opt_out_fails_to_load() {
+        let dir = std::env::temp_dir().join("lofi-policy-steer-optout-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.toml");
+        std::fs::write(
+            &path,
+            "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj. Set steer: false to run this command.\"\n",
+        )
+        .unwrap();
+        let text = load_policy_or_default(&path).unwrap_err().to_string();
+        assert!(text.contains("repeats the opt-out line"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_steer_rule_loads_and_names_its_hint() {
+        let dir = std::env::temp_dir().join("lofi-policy-steer-load-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.toml");
+        std::fs::write(
+            &path,
+            "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj instead.\"\n",
+        )
+        .unwrap();
+        let config = load_policy_or_default(&path).unwrap();
+        assert_eq!(config.steer.len(), 1);
+        assert_eq!(config.steer[0].hint, "Use jj instead.");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -159,6 +159,7 @@ fn successful_exec_result_can_expand_when_it_has_distinct_content() {
         result: "distinct result".to_string(),
         is_error: false,
         elapsed_ms: 1,
+        refused: false,
     });
     let key = DetailKey::ExecResult(detail_block_id(0, 0));
     let render = |app: &App| {
@@ -206,6 +207,7 @@ fn unloaded_result_caret_is_stable_when_another_detail_expands() {
         result: "durable result".to_string(),
         is_error: false,
         elapsed_ms: 1,
+        refused: false,
     });
     let Block::Tool(tool) = &mut a.transcript.turns[0].blocks[0] else {
         unreachable!();
@@ -259,6 +261,7 @@ fn expanded_detail_height_scales_to_its_content() {
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let id = detail_block_id(0, 0);
     let collapsed_cx = Cx {
@@ -317,6 +320,7 @@ fn expanded_detail_caps_at_ten_rows_and_keeps_a_right_margin() {
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     let key = DetailKey::Exec(detail_block_id(0, 0));
     a.expanded_details.insert(
@@ -453,6 +457,7 @@ fn native_tool_details_expand_independently_in_a_fixed_viewport() {
         result: String::new(),
         is_error: false,
         elapsed_ms: 1,
+        refused: false,
     });
 
     let render = |app: &App| {

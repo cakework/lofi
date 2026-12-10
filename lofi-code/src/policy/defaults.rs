@@ -119,6 +119,7 @@ pub fn resolve(config: &lofi_types::ShellPolicyConfig) -> ResolvedPolicy {
         allow: config.allow.clone(),
         ask: config.ask.clone(),
         deny,
+        steer: config.steer.clone(),
         wrappers: build_wrapper_map(&wrappers),
         redirects: config.redirects.clone(),
         heredocs: config.heredocs.clone(),

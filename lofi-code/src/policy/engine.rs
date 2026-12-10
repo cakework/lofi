@@ -38,6 +38,8 @@ pub struct ResolvedPolicy {
     /// `ask_rule`, which keeps auto mode out of it.
     pub ask: Vec<CommandEntry>,
     pub deny: Vec<CommandEntry>,
+    /// The `[[steer]]` rules, in file order.
+    pub steer: Vec<lofi_types::SteerEntry>,
     pub wrappers: WrapperRuleMap,
     pub redirects: RedirectPolicy,
     pub heredocs: HeredocPolicy,
@@ -45,6 +47,34 @@ pub struct ResolvedPolicy {
 }
 
 impl ResolvedPolicy {
+    /// The configured steering rule that matches `command`, first in file
+    /// order. Every extracted command counts, so a wrapper exposes what it
+    /// runs, exactly as it does for the approval rules.
+    #[must_use]
+    pub fn steer_rule_for(&self, command: &str) -> Option<&lofi_types::SteerEntry> {
+        if self.steer.is_empty() {
+            return None;
+        }
+        let tokens = tokenize(command).ok()?;
+        let mut cmds = extract_commands(&tokens, CommandSource::Direct, &self.wrappers);
+        // A leading `NAME=value` word hides the command from both the rules
+        // and the wrapper unwrapping, so the stripped text is extracted too:
+        // `FOO=1 env git status` is the `git` call a rule names.
+        for cmd in cmds.clone() {
+            let stripped = without_leading_assignments(&cmd);
+            if stripped.full_text == cmd.full_text {
+                continue;
+            }
+            if let Ok(tokens) = tokenize(&stripped.full_text) {
+                cmds.extend(extract_commands(&tokens, cmd.source, &self.wrappers));
+            }
+        }
+        self.steer.iter().find(|rule| {
+            cmds.iter()
+                .any(|cmd| match_entry(cmd, &rule.match_str, rule.mode))
+        })
+    }
+
     #[must_use]
     pub fn evaluate(&self, command: &str) -> Decision {
         let tokens = match tokenize(command) {
@@ -149,7 +179,13 @@ impl ResolvedPolicy {
         let mut saw_direct_unmatched = false;
 
         for cmd in cmds {
-            let deny_match = self.deny.iter().find(|e| match_entry(cmd, e));
+            // A deny rule looks through a leading `NAME=value` word: an
+            // assignment must not carry a denied program past the deny list
+            // (`FOO=1 doas ls` is still a `doas` call).
+            let deny_match = self.deny.iter().find(|e| {
+                match_entry(cmd, &e.match_str, e.mode)
+                    || match_entry(&without_leading_assignments(cmd), &e.match_str, e.mode)
+            });
             if deny_match.is_some() {
                 return Decision {
                     action: PolicyAction::Deny,
@@ -162,7 +198,10 @@ impl ResolvedPolicy {
 
             // A configured rule reserves the answer for the user: auto
             // mode never answers it.
-            let rule_match = self.ask.iter().find(|e| match_entry(cmd, e));
+            let rule_match = self
+                .ask
+                .iter()
+                .find(|e| match_entry(cmd, &e.match_str, e.mode));
             if let Some(rule) = rule_match {
                 result = PolicyAction::Ask;
                 reason = format!(
@@ -173,7 +212,10 @@ impl ResolvedPolicy {
                 explicit = true;
             }
 
-            let allow_match = self.allow.iter().find(|e| match_entry(cmd, e));
+            let allow_match = self
+                .allow
+                .iter()
+                .find(|e| match_entry(cmd, &e.match_str, e.mode));
             if allow_match.is_some() {
                 if result == PolicyAction::Allow
                     && (cmd.source != CommandSource::Direct || !saw_direct_unmatched)
@@ -311,12 +353,36 @@ fn action_rank(a: PolicyAction) -> u8 {
     }
 }
 
-fn match_entry(cmd: &ExtractedCommand, entry: &CommandEntry) -> bool {
-    match entry.mode {
-        MatchMode::Exact => cmd.full_text.trim().eq_ignore_ascii_case(&entry.match_str),
+/// The same command with the `NAME=value` words the shell applies to it
+/// removed. Steering matches what will run, so `FOO=1 git status` is the
+/// `git` call a rule names. The approval rules keep the assignments, so a
+/// `allow git` rule cannot approve `GIT_SSH_COMMAND=... git fetch` by
+/// accident.
+fn without_leading_assignments(cmd: &ExtractedCommand) -> ExtractedCommand {
+    let assigned = cmd
+        .words
+        .iter()
+        .take_while(|word| crate::policy::extract::is_command_assignment(word))
+        .count();
+    if assigned == 0 {
+        return cmd.clone();
+    }
+    let words = cmd.words[assigned..].to_vec();
+    ExtractedCommand {
+        name: words.first().cloned().unwrap_or_default(),
+        full_text: words.join(" "),
+        words,
+        redirects: cmd.redirects.clone(),
+        source: cmd.source,
+    }
+}
+
+pub(crate) fn match_entry(cmd: &ExtractedCommand, match_str: &str, mode: MatchMode) -> bool {
+    match mode {
+        MatchMode::Exact => cmd.full_text.trim().eq_ignore_ascii_case(match_str),
         MatchMode::Prefix => {
             let text = cmd.full_text.trim_start();
-            let m = entry.match_str.as_str();
+            let m = match_str;
             text.eq_ignore_ascii_case(m)
                 || (text.len() > m.len()
                     && text.as_bytes()[m.len()] == b' '
@@ -324,7 +390,7 @@ fn match_entry(cmd: &ExtractedCommand, entry: &CommandEntry) -> bool {
                     && text[..m.len()].eq_ignore_ascii_case(m))
         }
         MatchMode::Substring => {
-            let match_tokens: Vec<&str> = entry.match_str.split_whitespace().collect();
+            let match_tokens: Vec<&str> = match_str.split_whitespace().collect();
             if match_tokens.is_empty() || match_tokens.len() > cmd.words.len() {
                 return false;
             }
@@ -336,9 +402,9 @@ fn match_entry(cmd: &ExtractedCommand, entry: &CommandEntry) -> bool {
             })
         }
         MatchMode::Args => {
-            let (prefix, required) = match entry.match_str.split_once(':') {
+            let (prefix, required) = match match_str.split_once(':') {
                 Some((p, r)) => (p, Some(r)),
-                None => (entry.match_str.as_str(), None),
+                None => (match_str, None),
             };
             let text = cmd.full_text.trim_start();
             if prefix != "*"
@@ -618,6 +684,93 @@ mod tests {
         let p = defaults::resolve(&allowing(&["my-tool"]));
         let d = p.evaluate("my-tool --check");
         assert_eq!(d.action, PolicyAction::Allow);
+    }
+
+    /// A policy with the ticket's example rule: every `git` invocation is
+    /// steered toward `jj`.
+    fn steering(text: &str) -> ShellPolicyConfig {
+        ShellPolicyConfig {
+            steer: vec![SteerEntry {
+                match_str: "git".into(),
+                mode: MatchMode::Prefix,
+                hint: text.into(),
+            }],
+            ..ShellPolicyConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_steer_rule_matches_the_program_and_not_an_argument() {
+        let p = defaults::resolve(&steering("Use jj instead."));
+        assert_eq!(
+            p.steer_rule_for("git status")
+                .map(|rule| rule.hint.as_str()),
+            Some("Use jj instead.")
+        );
+        // Wrappers expose the command they run, as they do for approval.
+        assert!(p.steer_rule_for("sudo git status").is_some());
+        // A leading assignment applies to the command; steering matches
+        // what will run, so the rule still names it.
+        assert!(p.steer_rule_for("FOO=1 git status").is_some());
+        assert!(p.steer_rule_for("GIT_PAGER=cat git log").is_some());
+        // A mention of the word is not an invocation of it.
+        assert!(p.steer_rule_for("grep -rn git .").is_none());
+        assert!(p.steer_rule_for("cat tmp/git-notes").is_none());
+    }
+
+    #[test]
+    fn the_first_steer_rule_in_file_order_wins() {
+        let p = defaults::resolve(&ShellPolicyConfig {
+            steer: vec![
+                SteerEntry {
+                    match_str: "git status".into(),
+                    mode: MatchMode::Prefix,
+                    hint: "first".into(),
+                },
+                SteerEntry {
+                    match_str: "git".into(),
+                    mode: MatchMode::Prefix,
+                    hint: "second".into(),
+                },
+            ],
+            ..ShellPolicyConfig::default()
+        });
+        assert_eq!(
+            p.steer_rule_for("git status")
+                .map(|rule| rule.hint.as_str()),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn a_leading_assignment_does_not_hide_a_wrapped_command_from_steering() {
+        let p = defaults::resolve(&steering("Use jj instead."));
+        assert!(p.steer_rule_for("FOO=1 env git status").is_some());
+        assert!(p.steer_rule_for("nice FOO=1 git status").is_some());
+    }
+
+    #[test]
+    fn a_leading_assignment_does_not_carry_a_denied_program_past_the_deny_list() {
+        let p = defaults::resolve(&ShellPolicyConfig {
+            yolo: true,
+            ..ShellPolicyConfig::default()
+        });
+        // `yolo` allows everything the deny list does not name, so these
+        // must be denied by the universal rules the assignment hid.
+        assert_eq!(p.evaluate("FOO=1 doas ls").action, PolicyAction::Deny);
+        assert_eq!(p.evaluate("FOO=1 pkill x").action, PolicyAction::Deny);
+        assert_eq!(p.evaluate("FOO=1 sudo ls").action, PolicyAction::Deny);
+        // An allowed command keeps working with a leading assignment.
+        assert_eq!(
+            p.evaluate("GIT_PAGER=cat git log").action,
+            PolicyAction::Allow
+        );
+    }
+
+    #[test]
+    fn no_steer_rule_means_no_configured_match() {
+        let p = default_policy();
+        assert!(p.steer_rule_for("git status").is_none());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::support::{
-    stop_text_response, text_response, tool_response, Fixture, MockResponse, MockServer, WAIT,
+    stop_text_response, stream_events, text_response, tool_calls_response, tool_response, Fixture,
+    MockResponse, MockServer, WAIT,
 };
 
 #[test]
@@ -467,6 +468,87 @@ fn a_deny_rule_and_yolo_have_process_level_wire_behavior() {
 }
 
 #[test]
+fn policy_explain_names_the_matched_steer_rule() {
+    let server = MockServer::start(Vec::new());
+    let fixture = Fixture::new(&server);
+    std::fs::write(
+        fixture.config.parent().unwrap().join("policy.toml"),
+        "[[steer]]
+match = \"git\"
+mode = \"prefix\"
+hint = \"Use jj instead: jj status, jj diff -s, jj commit.\"\n",
+    )
+    .unwrap();
+
+    let output = fixture.output(&["policy", "explain", "git status"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("steer: git"), "stdout={stdout}");
+
+    // A rule names a program, not a word anywhere in the command.
+    let plain = fixture.output(&["policy", "explain", "grep -rn git ."]);
+    assert!(plain.status.success());
+    assert!(
+        !String::from_utf8_lossy(&plain.stdout).contains("steer:"),
+        "stdout={}",
+        String::from_utf8_lossy(&plain.stdout)
+    );
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn a_steer_rule_refuses_a_session_run_and_steer_false_opts_out() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "steer-call",
+            r#"return await lofi.bash({ cmd: "printf steered > steered.txt" });"#,
+        ),
+        text_response("steered answer"),
+        tool_response(
+            "steer-opt-out-call",
+            r#"return await lofi.bash({ cmd: "printf opted-out > opt-out.txt", steer: false });"#,
+        ),
+        text_response("opt-out answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    std::fs::write(
+        fixture.config.parent().unwrap().join("policy.toml"),
+        "yolo = true
+
+[[steer]]
+match = \"printf\"\nmode = \"prefix\"\nhint = \"Use lofi.read instead.\"\n",
+    )
+    .unwrap();
+
+    let mut steered = fixture.spawn(&[]);
+    steered.submit("run a steered command");
+    steered.wait_for("steered answer", WAIT);
+    assert!(!fixture.workspace.join("steered.txt").exists());
+    let requests = server.requests();
+    assert!(
+        requests[1]
+            .body
+            .contains("Steering: Use lofi.read instead."),
+        "{}",
+        requests[1].body
+    );
+    // The tool result travels inside the next request, quotes escaped.
+    assert!(requests[1].body.contains(r#"\"status\":\"blocked\""#));
+
+    let mut opted_out = fixture.spawn(&[]);
+    opted_out.submit("run an opted-out command");
+    opted_out.wait_for("opt-out answer", WAIT);
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace.join("opt-out.txt")).unwrap(),
+        "opted-out"
+    );
+}
+
+#[test]
 fn a_deny_approval_refuses_an_allowed_command_and_the_record_counts_it() {
     let server = MockServer::start(vec![
         tool_response(
@@ -509,6 +591,99 @@ fn a_deny_approval_refuses_an_allowed_command_and_the_record_counts_it() {
     let record: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(record["refused_commands"], 1, "{record}");
+}
+
+#[test]
+fn a_refused_command_streams_as_refused_and_a_failed_call_as_error() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "refused-stream-call",
+            r#"return await lofi.bash({ cmd: "printf ran > refused-stream.txt" });"#,
+        ),
+        tool_response("failed-stream-call", r#"throw new Error("failed call");"#),
+        text_response("refused stream answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let output = fixture.output(&[
+        "--print",
+        "run a refused command",
+        "--approval",
+        "deny",
+        "--output-format",
+        "jsonl",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.workspace.join("refused-stream.txt").exists());
+    // The human warning stays on stderr, out of the stream.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("1 command was refused by the shell policy"),
+        "stderr={stderr}"
+    );
+
+    let events = stream_events(&output.stdout);
+    let ends: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["type"] == "tool_end")
+        .collect();
+    assert_eq!(ends.len(), 2, "{events:?}");
+    // The script returned the blocked value, so only the refusal count tells
+    // this call apart from one that ran.
+    assert_eq!(ends[0]["status"], "refused", "{}", ends[0]);
+    assert_eq!(ends[1]["status"], "error", "{}", ends[1]);
+}
+
+#[test]
+fn a_refusal_marks_only_the_call_that_ran_the_command() {
+    let server = MockServer::start(vec![
+        tool_calls_response(&[
+            ("clean-round-call", "return 1;"),
+            (
+                "refused-round-call",
+                r#"return await lofi.bash({ cmd: "printf ran > refused-round.txt" });"#,
+            ),
+        ]),
+        text_response("round refusal answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let output = fixture.output(&[
+        "--print",
+        "run two calls in one round",
+        "--approval",
+        "deny",
+        "--output-format",
+        "jsonl",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.workspace.join("refused-round.txt").exists());
+
+    let events = stream_events(&output.stdout);
+    let ends: Vec<(&str, &str)> = events
+        .iter()
+        .filter(|event| event["type"] == "tool_end")
+        .map(|event| {
+            (
+                event["id"].as_str().unwrap(),
+                event["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        vec![
+            ("clean-round-call", "ok"),
+            ("refused-round-call", "refused")
+        ],
+        "{events:?}"
+    );
 }
 
 #[test]

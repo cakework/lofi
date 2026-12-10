@@ -41,6 +41,7 @@ pub use jobs::{
     JobAttributes, JobColor, JobInfo, JobNotice, JobRegistry, JobScreen, JobScreenLine, JobSpan,
     JobStyle,
 };
+pub use steer::STEER_OPT_OUT;
 pub use timers::{TimerInfo, TimerRegistry};
 pub(crate) use truncate::{format_size, truncate_head_with};
 pub use truncate::{truncate_tail_with, Truncated};
@@ -110,6 +111,8 @@ pub(crate) struct BuiltinTools {
     approve_dir: Option<crate::ApproveDirFn>,
     cancel: Option<Arc<AtomicBool>>,
     on_job_acquired: Option<crate::JobAcquireFn>,
+    /// Refusals of this exec call alone; the session's count is the run's.
+    refused: crate::policy::RefusalCount,
 }
 
 impl BuiltinTools {
@@ -128,6 +131,7 @@ impl BuiltinTools {
             approve_dir: None,
             cancel: None,
             on_job_acquired: None,
+            refused: crate::policy::RefusalCount::default(),
         }
     }
 
@@ -204,6 +208,13 @@ impl BuiltinTools {
     #[must_use]
     pub fn with_cancel(mut self, cancel: Option<Arc<AtomicBool>>) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Counts this call's refusals into `refused` as well as the run's.
+    #[must_use]
+    pub fn with_refused(mut self, refused: crate::policy::RefusalCount) -> Self {
+        self.refused = refused;
         self
     }
 
@@ -550,6 +561,7 @@ mod tests {
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
+            steer: Vec::new(),
             wrappers: std::collections::HashMap::new(),
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
@@ -1094,6 +1106,255 @@ mod tests {
             .unwrap();
         assert_eq!(v["ok"], json!(true));
         assert!(!v["output"].as_str().unwrap().contains("Steering"));
+    }
+
+    /// A tool bundle whose policy steers one command by prefix. `yolo` is
+    /// on, so a command only fails to run when steering refuses it.
+    fn tools_steering(match_str: &str, hint: &str) -> (tempfile::TempDir, BuiltinTools) {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("lofi-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Resolved from a config so the standard wrappers apply: `sudo git`
+        // must be steered exactly as `git` is.
+        let policy = crate::policy::defaults::resolve(&lofi_types::ShellPolicyConfig {
+            yolo: true,
+            steer: vec![lofi_types::SteerEntry {
+                match_str: match_str.to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+                hint: hint.to_string(),
+            }],
+            ..lofi_types::ShellPolicyConfig::default()
+        });
+        let tools = BuiltinTools::with_tool_cb(
+            dir.path().to_path_buf(),
+            None,
+            tmp,
+            BashEnv::default(),
+            policy,
+            None,
+        );
+        (dir, tools)
+    }
+
+    #[tokio::test]
+    async fn a_configured_steer_rule_refuses_the_command_with_its_hint() {
+        let (dir, tools) =
+            tools_steering("git", "Use jj instead: jj status, jj diff -s, jj commit.");
+        // `yolo` allows everything here, so a command that runs would run.
+        // `sudo` cannot show the wrapper case: the universal deny refuses it
+        // before steering is consulted, so `env` stands in for it.
+        for cmd in ["git status", "env git status"] {
+            let v = tools
+                .bash(json!({ "cmd": cmd, "timeoutMs": 5000 }))
+                .await
+                .unwrap();
+            assert_eq!(v["status"], json!("blocked"), "cmd: {cmd}");
+            let output = v["output"].as_str().unwrap();
+            assert!(
+                output.contains("Steering: Use jj instead: jj status, jj diff -s, jj commit."),
+                "cmd: {cmd}, output: {output}"
+            );
+            // The opt-out is named once, by the tool, not by the hint.
+            assert_eq!(output.matches("Set steer: false").count(), 1, "{output}");
+        }
+        // The rule names a program, not a word: nothing else is steered.
+        std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
+        std::fs::write(dir.path().join("tmp/git-notes"), "notes").unwrap();
+        for cmd in ["printf git", "grep -rn git .", "cat tmp/git-notes"] {
+            let v = tools
+                .bash(json!({ "cmd": cmd, "timeoutMs": 5000 }))
+                .await
+                .unwrap();
+            // A non-zero exit is fine here; only a steering refusal is not.
+            assert_ne!(v["status"], json!("blocked"), "cmd: {cmd}");
+            assert!(
+                !v["output"].as_str().unwrap().contains("Steering"),
+                "cmd: {cmd}, output: {output}",
+                output = v["output"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_steer_rule_is_turned_off_by_steer_false() {
+        let (_dir, tools) = tools_steering("printf", "Use lofi.read instead.");
+        let steered = tools.bash(json!({ "cmd": "printf hold" })).await.unwrap();
+        assert_eq!(steered["status"], json!("blocked"));
+        let opted_out = tools
+            .bash(json!({ "cmd": "printf hold", "steer": false }))
+            .await
+            .unwrap();
+        assert_eq!(opted_out["status"], json!("completed"));
+        assert_eq!(opted_out["output"], json!("hold"));
+    }
+
+    #[tokio::test]
+    async fn a_configured_rule_replaces_a_built_in_hint_and_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("lofi-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Both rules present: the configured one covers sleep, and the
+        // built-in patterns still cover the command no rule names.
+        let policy = crate::policy::defaults::resolve(&lofi_types::ShellPolicyConfig {
+            yolo: true,
+            steer: vec![
+                lofi_types::SteerEntry {
+                    match_str: "git".to_string(),
+                    mode: lofi_types::MatchMode::Prefix,
+                    hint: "Use jj instead.".to_string(),
+                },
+                lofi_types::SteerEntry {
+                    match_str: "sleep".to_string(),
+                    mode: lofi_types::MatchMode::Prefix,
+                    hint: "Configured sleep hint.".to_string(),
+                },
+            ],
+            ..lofi_types::ShellPolicyConfig::default()
+        });
+        let tools = BuiltinTools::with_tool_cb(
+            dir.path().to_path_buf(),
+            None,
+            tmp,
+            BashEnv::default(),
+            policy,
+            None,
+        );
+
+        let sleep = tools.bash(json!({ "cmd": "sleep 30" })).await.unwrap();
+        assert_eq!(sleep["status"], json!("blocked"));
+        let output = sleep["output"].as_str().unwrap();
+        assert!(
+            output.contains("Configured sleep hint."),
+            "output: {output}"
+        );
+        assert!(!output.contains("foreground sleep"), "output: {output}");
+
+        let cli = tools.bash(json!({ "cmd": "claude -p x" })).await.unwrap();
+        assert_eq!(cli["status"], json!("blocked"));
+        let output = cli["output"].as_str().unwrap();
+        assert!(output.contains("lofi.subagent"), "output: {output}");
+    }
+
+    #[tokio::test]
+    async fn a_steer_rule_wins_over_an_ask_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("lofi-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let policy = crate::policy::defaults::resolve(&lofi_types::ShellPolicyConfig {
+            ask: vec![lofi_types::CommandEntry {
+                match_str: "git".to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+            }],
+            steer: vec![lofi_types::SteerEntry {
+                match_str: "git".to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+                hint: "Use jj instead.".to_string(),
+            }],
+            ..lofi_types::ShellPolicyConfig::default()
+        });
+        // A confirmed ask would run the command, so the counter proves the
+        // steer refusal came first.
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let confirm: crate::ConfirmFn = {
+            let asked = asked.clone();
+            Arc::new(move |_| {
+                asked.store(true, std::sync::atomic::Ordering::Relaxed);
+                Box::pin(async { true })
+            })
+        };
+        let tools = BuiltinTools::with_skills_dir(
+            dir.path().to_path_buf(),
+            None,
+            tmp,
+            BashEnv::default(),
+            policy,
+            Some(confirm),
+            None,
+            None,
+        );
+        let v = tools
+            .bash(json!({ "cmd": "git status", "timeoutMs": 5000 }))
+            .await
+            .unwrap();
+        assert_eq!(v["status"], json!("blocked"));
+        assert!(
+            v["output"].as_str().unwrap().contains("Use jj instead."),
+            "output: {}",
+            v["output"]
+        );
+        assert!(
+            !asked.load(std::sync::atomic::Ordering::Relaxed),
+            "steering refuses before the ask is raised"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_steer_rule_matches_through_a_leading_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("lofi-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let policy = crate::policy::defaults::resolve(&lofi_types::ShellPolicyConfig {
+            yolo: true,
+            steer: vec![lofi_types::SteerEntry {
+                match_str: "git".to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+                hint: "Use jj instead.".to_string(),
+            }],
+            ..lofi_types::ShellPolicyConfig::default()
+        });
+        let tools = BuiltinTools::with_tool_cb(
+            dir.path().to_path_buf(),
+            None,
+            tmp,
+            BashEnv::default(),
+            policy,
+            None,
+        );
+        // The assignment applies to the command, so it is the same git call.
+        let v = tools
+            .bash(json!({ "cmd": "GIT_PAGER=cat git status", "timeoutMs": 5000 }))
+            .await
+            .unwrap();
+        assert_eq!(v["status"], json!("blocked"));
+        assert!(
+            v["output"].as_str().unwrap().contains("Use jj instead."),
+            "output: {}",
+            v["output"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deny_rule_beats_a_configured_steer_rule() {
+        let (dir, _) = tools_steering("git", "Use jj instead.");
+        let tmp = dir.path().join("lofi-tmp");
+        let policy = crate::policy::defaults::resolve(&lofi_types::ShellPolicyConfig {
+            deny: vec![lofi_types::CommandEntry {
+                match_str: "git".to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+            }],
+            steer: vec![lofi_types::SteerEntry {
+                match_str: "git".to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+                hint: "Use jj instead.".to_string(),
+            }],
+            ..lofi_types::ShellPolicyConfig::default()
+        });
+        let tools = BuiltinTools::with_tool_cb(
+            dir.path().to_path_buf(),
+            None,
+            tmp,
+            BashEnv::default(),
+            policy,
+            None,
+        );
+        let v = tools
+            .bash(json!({ "cmd": "git status", "timeoutMs": 5000 }))
+            .await
+            .unwrap();
+        assert_eq!(v["status"], json!("blocked"));
+        let output = v["output"].as_str().unwrap();
+        assert!(output.contains("denied: git"), "output: {output}");
+        assert!(!output.contains("Steering"), "output: {output}");
     }
 
     #[tokio::test]

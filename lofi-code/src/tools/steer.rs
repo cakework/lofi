@@ -4,16 +4,33 @@
 
 use crate::policy::extract::effective_argv;
 use crate::policy::token::{tokenize, Token};
-use crate::policy::WrapperRuleMap;
+use crate::policy::{ResolvedPolicy, WrapperRuleMap};
 
-/// Line two of every refusal: names the opt-out argument.
-const OPT_OUT: &str = "Set steer: false to run this command.";
+/// Line two of every refusal: names the opt-out argument. A configured
+/// `hint` must not repeat it.
+pub const STEER_OPT_OUT: &str = "Set steer: false to run this command.";
+
+/// The one steering refusal for `cmd`: the first configured `[[steer]]` rule
+/// that matches, then the built-in patterns. A configured rule that matches a
+/// built-in command replaces that command's hint, because the rules are
+/// consulted first and only one message is ever returned.
+#[must_use]
+pub(crate) fn refusal_for_policy(cmd: &str, policy: &ResolvedPolicy) -> Option<String> {
+    if let Some(rule) = policy.steer_rule_for(cmd) {
+        return Some(format!(
+            "Steering: {}
+{STEER_OPT_OUT}",
+            rule.hint.trim_end()
+        ));
+    }
+    refusal_for(cmd, &policy.wrappers)
+}
 
 /// The one steering refusal for `cmd`, or None when no pattern matches.
 /// The two patterns cannot match the same command: a whole-command
 /// `sleep` is never the first-word `claude` or `codex` CLI.
 #[must_use]
-pub fn refusal_for(cmd: &str, wrappers: &WrapperRuleMap) -> Option<String> {
+fn refusal_for(cmd: &str, wrappers: &WrapperRuleMap) -> Option<String> {
     let tokens = tokenize(cmd).ok()?;
     sleep_refusal(&tokens, wrappers).or_else(|| cli_refusal(&tokens, wrappers))
 }
@@ -46,7 +63,7 @@ fn sleep_refusal(tokens: &[Token], wrappers: &WrapperRuleMap) -> Option<String> 
     }
     Some(format!(
         "Steering: this command is a foreground sleep. For a short wait use lofi.sleep(5). End the turn when the wait is long and let the notification wake you (for example lofi.notifyAt(\"2026-01-01T09:00:00+00:00\", \"msg\"), or lofi.notifyEvery(\"5m\", \"tick\") for a repeating wake-up).
-{OPT_OUT}"
+{STEER_OPT_OUT}"
     ))
 }
 
@@ -62,7 +79,7 @@ fn cli_refusal(tokens: &[Token], wrappers: &WrapperRuleMap) -> Option<String> {
     }
     Some(format!(
         "Steering: this command runs the {name} CLI. Use lofi.subagent({{ prompt: \"review this\" }}) instead.
-{OPT_OUT}"
+{STEER_OPT_OUT}"
     ))
 }
 

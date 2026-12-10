@@ -6,8 +6,9 @@ use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 
 use crate::support::{
-    delayed_text_response, event_types, stop_text_response, text_response, thinking_response,
-    thinking_tool_response, tool_response, Fixture, MockResponse, MockServer, WAIT,
+    delayed_text_response, event_types, session_files_under, stop_text_response, stream_events,
+    text_response, thinking_response, thinking_tool_response, tool_response, Fixture, MockResponse,
+    MockServer, WAIT,
 };
 
 #[test]
@@ -236,6 +237,286 @@ fn print_mode_writes_one_json_record_of_the_run() {
     assert_eq!(record["cost"], 0.0, "{record}");
     assert_eq!(record["stop_reason"], "end_turn", "{record}");
     assert!(record["duration_ms"].as_u64().is_some(), "{record}");
+}
+
+#[test]
+fn print_mode_streams_one_json_event_per_line_in_jsonl() {
+    let server = MockServer::start(vec![
+        tool_response("stream-tool", "return { answer: 42 };"),
+        stop_text_response("stream answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let path = fixture.workspace.join("stream-summary.json");
+
+    let output = fixture.output(&[
+        "--print",
+        "stream prompt",
+        "--output-format",
+        "jsonl",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = stream_events(&output.stdout);
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["type"].as_str())
+        .collect();
+    for kind in [
+        "tool_start",
+        "tool_input",
+        "tool_end",
+        "round",
+        "text",
+        "turn_end",
+    ] {
+        assert!(kinds.contains(&kind), "no {kind}: {kinds:?}");
+    }
+
+    let of_type = |kind: &str| {
+        events
+            .iter()
+            .find(|event| event["type"] == kind)
+            .unwrap()
+            .clone()
+    };
+    let start = of_type("tool_start");
+    assert_eq!(start["name"], "exec", "{start}");
+    let input = of_type("tool_input");
+    assert_eq!(input["id"], start["id"], "{input}");
+    assert_eq!(input["code"], "return { answer: 42 };", "{input}");
+    let end = of_type("tool_end");
+    assert_eq!(end["id"], start["id"], "{end}");
+    assert_eq!(end["status"], "ok", "{end}");
+    assert!(
+        end["result"]
+            .as_str()
+            .is_some_and(|result| result.contains("42")),
+        "{end}"
+    );
+    assert!(end["elapsed_ms"].as_u64().is_some(), "{end}");
+    let text: String = events
+        .iter()
+        .filter(|event| event["type"] == "text")
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    assert_eq!(text, "stream answer");
+
+    // A caller parses one shape for the model and usage, stream or record.
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let turn_end = of_type("turn_end");
+    assert_eq!(turn_end["model"], record["model"], "{turn_end}");
+    assert_eq!(turn_end["stop_reason"], "end_turn", "{turn_end}");
+    assert_eq!(turn_end["usage"]["input_tokens"], 5, "{turn_end}");
+    let keys = |value: &serde_json::Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&turn_end["usage"]), keys(&record["usage"]));
+    assert_eq!(keys(&of_type("round")["usage"]), keys(&record["usage"]));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("[exec]"), "{stderr}");
+}
+
+#[test]
+fn print_mode_output_format_text_keeps_the_plain_stream() {
+    let server = MockServer::start(vec![
+        tool_response("text-format-tool", "return { answer: 42 };"),
+        text_response("text format answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+
+    let output = fixture.output(&["--print", "text format prompt", "--output-format", "text"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "text format answer\n"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("[exec]"), "{stderr}");
+    assert!(stderr.contains("return { answer: 42 };"), "{stderr}");
+}
+
+#[test]
+fn a_jsonl_run_that_fails_before_any_event_streams_its_error() {
+    let server = MockServer::start(Vec::new());
+    let fixture = Fixture::new(&server);
+
+    let output = fixture.output(&[
+        "--print",
+        "resume nothing",
+        "--resume",
+        "no-such-session",
+        "--output-format",
+        "jsonl",
+    ]);
+    assert!(!output.status.success());
+    let events = stream_events(&output.stdout);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["type"], "error", "{}", events[0]);
+    assert!(
+        events[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no session matching id 'no-such-session'"),
+        "{}",
+        events[0]
+    );
+}
+
+#[test]
+fn print_mode_keeps_its_session_under_the_session_dir() {
+    let server = MockServer::start(vec![
+        stop_text_response("dir answer"),
+        stop_text_response("dir resumed answer"),
+        stop_text_response("no session answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let dir = fixture.workspace.join("sessions-elsewhere");
+
+    let output = fixture.output(&[
+        "--print",
+        "dir prompt",
+        "--session",
+        "--session-dir",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reported = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("session: "))
+        .expect("the run names its session")
+        .to_string();
+    let files = session_files_under(&dir);
+    assert_eq!(files.len(), 1, "one transcript: {files:?}");
+    let stem = files[0].file_stem().and_then(|stem| stem.to_str()).unwrap();
+    assert!(stem.starts_with(&reported), "{reported:?} vs {stem:?}");
+    assert!(
+        fixture.session_files().is_empty(),
+        "the shared store stays empty"
+    );
+
+    // A resume looks in the same directory.
+    let output = fixture.output(&[
+        "--print",
+        "dir resumed prompt",
+        "--resume",
+        &reported,
+        "--session-dir",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(session_files_under(&dir), files);
+    assert!(
+        server.requests()[1].body.contains("dir prompt"),
+        "the resumed run replays the first prompt"
+    );
+
+    // The directory alone asks for no transcript.
+    let unused = fixture.workspace.join("unused-sessions");
+    let output = fixture.output(&[
+        "--print",
+        "no session prompt",
+        "--session-dir",
+        unused.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !unused.exists(),
+        "a run without a session flag wrote a store"
+    );
+    assert!(fixture.session_files().is_empty());
+}
+
+#[test]
+fn a_run_whose_summary_cannot_be_opened_ends_the_stream_with_an_error_line() {
+    // A directory is not a file, so the record fails to open before the turn
+    // runs. The stream still has to say the run failed.
+    let server = MockServer::start(vec![stop_text_response("unused answer")]);
+    let fixture = Fixture::new(&server);
+    let path = fixture.workspace.join("summary-dir");
+    std::fs::create_dir(&path).unwrap();
+
+    let output = fixture.output(&[
+        "--print",
+        "stream prompt",
+        "--output-format",
+        "jsonl",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        !output.status.success(),
+        "a summary that cannot be opened fails the run"
+    );
+    assert_eq!(
+        server.request_count(),
+        0,
+        "the run stopped before the model"
+    );
+    let events = stream_events(&output.stdout);
+    assert_eq!(events.len(), 1, "the error line is the whole stream");
+    let last = events.last().expect("the stream ends with an error line");
+    assert_eq!(last["type"], "error", "{last}");
+    assert!(
+        last["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("open the run summary")),
+        "{last}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_summary_that_cannot_be_written_ends_the_stream_with_an_error_line() {
+    // /dev/full opens like a file and fails every write, so the turn succeeds
+    // and only the record fails.
+    let server = MockServer::start(vec![stop_text_response("write answer")]);
+    let fixture = Fixture::new(&server);
+
+    let output = fixture.output(&[
+        "--print",
+        "write prompt",
+        "--output-format",
+        "jsonl",
+        "--summary",
+        "/dev/full",
+    ]);
+    assert!(
+        !output.status.success(),
+        "a record that cannot be written fails the run"
+    );
+    let events = stream_events(&output.stdout);
+    assert!(events.len() > 1, "the turn still streamed: {events:?}");
+    let last = events.last().expect("the stream ends with an error line");
+    assert_eq!(last["type"], "error", "{last}");
 }
 
 #[test]
@@ -535,6 +816,29 @@ fn summary_without_print_is_rejected() {
     let output = fixture.output(&["--summary", path.to_str().unwrap(), "models"]);
     assert!(!output.status.success(), "a subcommand rejects --summary");
     assert!(!path.exists(), "the rejected run wrote no record");
+}
+
+#[test]
+fn stream_flags_without_print_are_rejected() {
+    let server = MockServer::start(Vec::new());
+    let fixture = Fixture::new(&server);
+    let dir = fixture.workspace.join("unused-sessions");
+
+    for args in [
+        vec!["--output-format", "jsonl"],
+        vec!["--session-dir", dir.to_str().unwrap()],
+    ] {
+        let output = fixture.output(&args);
+        assert!(!output.status.success(), "{args:?} needs --print");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("required arguments were not provided"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("--print"), "{stderr}");
+    }
+    assert!(!dir.exists());
+    assert_eq!(server.request_count(), 0);
 }
 
 #[test]

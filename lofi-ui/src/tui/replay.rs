@@ -245,6 +245,7 @@ pub(super) fn apply_event_to_turns(turns: &mut Vec<Turn>, ev: AgentEvent) {
             result,
             is_error,
             elapsed_ms,
+            ..
         } => {
             if let Some(t) = tool_mut(&mut turn.blocks, &id) {
                 if is_error {

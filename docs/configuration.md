@@ -606,6 +606,27 @@ mode = "prefix"
 | `substring` | Match a contiguous token sequence anywhere in the command. |
 | `args` | Match a command prefix plus required argument tokens anywhere after it. |
 
+### Steering rules
+
+A `[[steer]]` table refuses a command and names the tool to use instead. Steering stays a refusal: the command does not run, and the tool result says why. `match` and `mode` take the same values as the approval rules, and wrappers unwrap before matching, so `env git status` is steered like `git status`:
+
+```toml
+[[steer]]
+match = "git"
+mode = "prefix"
+hint = "Use jj instead: jj status, jj diff -s, jj commit."
+```
+
+The tool renders the hint as `Steering: {hint}` and adds `Set steer: false to run this command.` on the next line, so a hint does not repeat that sentence. A configuration that leaves out the hint, or repeats the opt-out line, fails to load.
+
+Leading `NAME=value` words are removed before a steering rule matches, so `GIT_PAGER=cat git log` is steered. Approval rules keep them.
+
+A `deny` rule wins over a steering rule: a command that both match is denied with the deny reason. Steering wins over `allow` and `ask` rules, because it refuses only what would otherwise run or prompt. When several steering rules match, the first one in file order is the only message the call reports.
+
+Lofi keeps two built-in steering patterns: a foreground sleep call, and a run of the `claude` or `codex` CLI. A configured rule that matches the command replaces the built-in hint, because configured rules are consulted first. A configured match in any part of a compound command wins, so `claude -p x && git status` reports the `git` rule and not the built-in CLI hint.
+
+The `bash` call turns every steering rule off with `steer: false`, and configured allow, ask, and deny rules still apply. `lofi policy explain` prints a `steer:` line that names the first matching configured rule. The line does not report the built-in patterns. `lofi.jobSpawn` never steers.
+
 ### Command wrappers
 
 Before matching command rules, the parser unwraps inner commands passed through launchers such as `sh -c`, `sudo`, `env`, `xargs`, `docker`, and `podman`. When your project uses a custom wrapper script that forwards another command in its arguments, register it under `[[wrappers]]` to extend that built-in list:

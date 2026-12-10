@@ -632,6 +632,7 @@ impl Agent {
                         result: cut_notice.clone(),
                         is_error: true,
                         elapsed_ms: 0,
+                        refused: false,
                     })
                     .await
                 {

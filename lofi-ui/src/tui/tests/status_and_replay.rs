@@ -134,6 +134,7 @@ fn exec_result_wraps_long_lines_instead_of_truncating() {
         result: "{\"value\":null}".to_string(),
         is_error: false,
         elapsed_ms: 0,
+        refused: false,
     });
     a.expanded_details.insert(
         DetailKey::NativeTool { parent: 0, id: 0 },

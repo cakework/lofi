@@ -162,15 +162,7 @@ impl PrintSummary {
     /// The record as JSON. `wall_ms` is the whole run: it covers a setup
     /// failure and a run that ended without a terminal event as well.
     pub(crate) fn record(&self, wall_ms: u64) -> serde_json::Value {
-        let model = self.model.as_ref().map(|model| {
-            serde_json::json!({
-                "provider": model.provider,
-                "id": model.id,
-                "selected": model.selected,
-                "thinking": model.thinking.as_str(),
-                "service_tier": model.service_tier.as_str(),
-            })
-        });
+        let model = self.model.as_ref().map(model_json);
         // The stop names itself when nothing else failed the run; a later
         // failure keeps its own error, which the record exists to carry.
         let error = self.error.clone();
@@ -184,7 +176,7 @@ impl PrintSummary {
             "usage": usage_json(&self.usage, None),
             "cost": self.cost,
             "subagents": usage_json(&self.subagents, Some(self.subagent_cost)),
-            "stop_reason": self.stop_reason.and_then(|reason| serde_json::to_value(reason).ok()),
+            "stop_reason": stop_reason_json(self.stop_reason),
             "session": self.session,
             // The policy can degrade a patch without failing the run, so the
             // count is part of the record a caller gates on.
@@ -214,7 +206,28 @@ fn add_usage(total: &mut Usage, usage: &Usage) {
     total.cache_write_tokens += usage.cache_write_tokens;
 }
 
-fn usage_json(usage: &Usage, cost: Option<f64>) -> serde_json::Value {
+/// The model object of the record. The print stream reuses it, so a caller
+/// parses one shape.
+pub(crate) fn model_json(model: &RunModel) -> serde_json::Value {
+    serde_json::json!({
+        "provider": model.provider,
+        "id": model.id,
+        "selected": model.selected,
+        "thinking": model.thinking.as_str(),
+        "service_tier": model.service_tier.as_str(),
+    })
+}
+
+/// The stop reason as the record names it, `null` when none was reported.
+pub(crate) fn stop_reason_json(reason: Option<StopReason>) -> serde_json::Value {
+    reason
+        .and_then(|reason| serde_json::to_value(reason).ok())
+        .unwrap_or_default()
+}
+
+/// The usage object of the record, with `cost` only where the record nests
+/// one. The print stream reuses it, so a caller parses one shape.
+pub(crate) fn usage_json(usage: &Usage, cost: Option<f64>) -> serde_json::Value {
     let mut out = serde_json::json!({
         "input_tokens": usage.input_tokens,
         "output_tokens": usage.output_tokens,

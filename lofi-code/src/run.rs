@@ -286,7 +286,8 @@ pub async fn exec(src: &str, ctx: &ExecCtx, opts: &ExecOptions) -> Result<ExecRe
             .with_clock(tool_clock)
             .with_approve_dir(ctx.approve_dir.clone())
             .with_cancel(opts.cancel.clone())
-            .with_on_job_acquired(ctx.on_job_acquired.clone()),
+            .with_on_job_acquired(ctx.on_job_acquired.clone())
+            .with_refused(ctx.refused.clone()),
     );
     let strings = ctx.strings.clone();
     let recall = ctx.recall.clone();

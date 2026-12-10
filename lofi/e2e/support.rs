@@ -364,6 +364,30 @@ data: [DONE]
     ))
 }
 
+/// One round that asks for every call in `calls`, each an id and its code.
+pub fn tool_calls_response(calls: &[(&str, &str)]) -> MockResponse {
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for (index, (call_id, code)) in calls.iter().enumerate() {
+        let arguments = json!({ "code": code, "description": "run code" }).to_string();
+        let event = json!({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "index": index,
+                        "id": call_id,
+                        "type": "function",
+                        "function": { "name": "exec", "arguments": arguments }
+                    }]
+                }
+            }]
+        });
+        let _ = write!(body, "data: {event}\n\n");
+    }
+    body.push_str("data: [DONE]\n\n");
+    MockResponse::sse(body)
+}
+
 pub fn tool_response_with_usage(call_id: &str, code: &str, input_tokens: u64) -> MockResponse {
     let arguments = json!({ "code": code, "description": "run code" }).to_string();
     let tool = json!({
@@ -1210,11 +1234,7 @@ impl Fixture {
     }
 
     pub fn session_files(&self) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        collect_files(&self.state.join("lofi").join("sessions"), &mut files);
-        files.retain(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
-        files.sort();
-        files
+        session_files_under(&self.state.join("lofi").join("sessions"))
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1570,6 +1590,34 @@ fn configure_command(command: &mut Command, fixture: &Fixture) {
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY");
+}
+
+/// Every transcript under a session store root, sorted.
+pub fn session_files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
+    files.sort();
+    files
+}
+
+/// The objects of a `--output-format jsonl` stdout. Panics on any line that
+/// is not one JSON object with a `type`, so stray text fails the test.
+pub fn stream_events(stdout: &[u8]) -> Vec<Value> {
+    let stdout = std::str::from_utf8(stdout).unwrap();
+    assert!(
+        stdout.is_empty() || stdout.ends_with('\n'),
+        "the stream ends its last line: {stdout:?}"
+    );
+    stdout
+        .lines()
+        .map(|line| {
+            let event: Value = serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("not one JSON object: {line:?}: {error}"));
+            assert!(event["type"].is_string(), "an event without a type: {line}");
+            event
+        })
+        .collect()
 }
 
 fn collect_files(path: &Path, files: &mut Vec<PathBuf>) {

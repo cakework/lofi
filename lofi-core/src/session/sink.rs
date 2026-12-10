@@ -31,20 +31,9 @@ impl SessionSink {
         })
     }
 
-    /// Wrap an existing (resumed or re-selected) cursor.
-    ///
-    /// # Errors
-    /// Propagates session-store open failures.
-    pub fn resumed(cwd: &Path, cursor: SessionCursor) -> Result<Self> {
-        Ok(Self {
-            store: SessionStore::open()?,
-            cwd: cwd.to_path_buf(),
-            cursor: Some(cursor),
-        })
-    }
-
     /// Build a sink from an explicit store root instead of the shared
-    /// on-disk one, so tests can point at a temporary root.
+    /// on-disk one: a test's temporary root, or a print run's
+    /// `--session-dir`.
     #[must_use]
     pub fn with_store(store: SessionStore, cwd: &Path, cursor: Option<SessionCursor>) -> Self {
         Self {
@@ -65,7 +54,19 @@ impl SessionSink {
         cwd: &Path,
         id: &str,
     ) -> Result<(Self, SessionCursor, store::SessionSnapshot)> {
-        let store = SessionStore::open()?;
+        Self::resume_by_id_in(SessionStore::open()?, cwd, id)
+    }
+
+    /// [`Self::resume_by_id`] against an explicit store root.
+    ///
+    /// # Errors
+    /// Propagates store lookup failures, and `Error::State` when no session
+    /// matches `id`.
+    pub fn resume_by_id_in(
+        store: SessionStore,
+        cwd: &Path,
+        id: &str,
+    ) -> Result<(Self, SessionCursor, store::SessionSnapshot)> {
         // Subagent transcripts are not user sessions: they never match a
         // resume id, so they cannot make a prefix ambiguous or stop the
         // lookup with a rejection.
@@ -85,7 +86,11 @@ impl SessionSink {
             )));
         };
         let (cursor, snapshot) = file.open_snapshot()?;
-        Ok((Self::resumed(cwd, cursor.clone())?, cursor, snapshot))
+        Ok((
+            Self::with_store(store, cwd, Some(cursor.clone())),
+            cursor,
+            snapshot,
+        ))
     }
 
     /// Resolve the most recent session for `cwd`, if any. Returns `None`
@@ -96,7 +101,17 @@ impl SessionSink {
     pub fn resume_last(
         cwd: &Path,
     ) -> Result<Option<(Self, SessionCursor, store::SessionSnapshot)>> {
-        let store = SessionStore::open()?;
+        Self::resume_last_in(SessionStore::open()?, cwd)
+    }
+
+    /// [`Self::resume_last`] against an explicit store root.
+    ///
+    /// # Errors
+    /// Propagates store lookup failures.
+    pub fn resume_last_in(
+        store: SessionStore,
+        cwd: &Path,
+    ) -> Result<Option<(Self, SessionCursor, store::SessionSnapshot)>> {
         // Files come newest-first. Open directly rather than going through
         // `SessionEntry`: entries carry picker display metadata (message
         // counts, previews) whose computation indexes each transcript in
@@ -112,7 +127,7 @@ impl SessionSink {
             }
             if let Ok((cursor, snapshot)) = file.open_snapshot() {
                 return Ok(Some((
-                    Self::resumed(cwd, cursor.clone())?,
+                    Self::with_store(store, cwd, Some(cursor.clone())),
                     cursor,
                     snapshot,
                 )));
