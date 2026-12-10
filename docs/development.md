@@ -2,6 +2,22 @@
 
 Lofi uses a seven-crate Rust workspace with a strict one-way dependency graph. During development, run `just check` for format compliance, Clippy lints, and all workspace tests. When you only want the process-level binary tests, run `just e2e` instead (see [End-to-end testing](e2e.md)).
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main`, on every pull request, and on demand. It runs the same gate on `ubuntu-latest` and `macos-latest`. First, `just check` runs `cargo fmt --all --check`, Clippy with warnings denied, and all workspace tests. Next, `just release` builds the release binary, installs it under `target/install-smoke`, and runs `--version` on the installed binary. Any failure blocks the gate.
+
+The workflow installs the latest stable Rust toolchain rather than a pinned version. As a result, a new Rust release can fail the gate without a code change. When that happens, fix the new lint instead of pinning the toolchain. Because the offline recipes need cached crates, the workflow runs `just fetch` once before the gate. To reproduce the gate locally, run:
+
+```sh
+just fetch
+just check
+just release
+```
+
+The `just ci` recipe runs `just check` and `just release` in order. These recipes need `just`, a C compiler for the QuickJS bindings, and a stable Rust toolchain with Clippy and rustfmt. Running `nix develop` provides all three on Linux and macOS, while the GitHub workflow installs them directly without Nix.
+
+GitHub branch protection rules for this repository live outside this workflow. The `main` branch must require the `gate (ubuntu-latest)` and `gate (macos-latest)` jobs and must refuse direct pushes. Because those names come from the workflow matrix, renaming an OS label there renames a required job. Until those branch rules exist, a failing pull request reports an error without blocking a merge.
+
 ## Workspace architecture
 
 At the base of the workspace, shared data structures and error types live in leaf crates so higher layers never form dependency cycles. Above that base, HTTP model transports (`lofi-providers`) and the TypeScript tool sandbox (`lofi-code`) stay independent and meet inside `lofi-core`. Inside `lofi-core`, the `Backend` trait unifies native HTTP provider turns (`Agent`) and external CLI turns (`ExternalBackend`) under one shared session loop (`turn_session`). At the top of the graph, `lofi-ui` and the `lofi` binary drive interactive TUI sessions, print runs, and CLI subcommands.

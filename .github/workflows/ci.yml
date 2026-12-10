@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # A pull request supersedes its own earlier run. Each push to main gets its
+  # own group, because a queued run in a shared group would cancel the one
+  # before it and leave that commit without a result.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+
+      # The latest stable release, not a pinned one. A new release can turn the
+      # gate red without a code change, and a red run is the signal to fix the
+      # new lint rather than to hold the toolchain still.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@just
+
+      # The only step that needs the network: every recipe runs offline.
+      - name: Fetch crates
+        run: just fetch
+
+      - name: Check
+        run: just check
+
+      - name: Release build, install, and smoke test
+        run: just release

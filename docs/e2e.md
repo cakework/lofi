@@ -65,7 +65,7 @@ Some narrow or host-dependent behaviors belong in crate unit tests rather than f
 - Fine-grained Unicode display widths, focus events, and raw terminal escape permutations.
 - Concurrent transcript writers and older synthetic transcript migration fixtures.
 
-- Release binaries, Nix flake packaging, and non-Linux Unix platforms.
+Alongside these crate and E2E tests, the CI gate builds, installs, and runs the release binary on `ubuntu-latest` and `macos-latest` (see [Development](development.md)).
 
 ## Add a test
 
