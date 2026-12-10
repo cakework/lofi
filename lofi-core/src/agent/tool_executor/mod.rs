@@ -51,6 +51,9 @@ pub struct ToolExecutor {
     /// Turn context the evaluator reads; see [`super::Agent::auto_mode_hints`].
     pub(in crate::agent) auto_mode_hints: lofi_code::AutoModeHintHandle,
     pub(in crate::agent) policy_override: lofi_code::policy::PolicyOverride,
+    /// Bash calls the shell policy held back in this run. A print run reads
+    /// the same count when it ends.
+    pub(in crate::agent) refusals: lofi_code::policy::RefusalCount,
     pub(in crate::agent) skills_dir: Option<PathBuf>,
     /// Config-sourced granted directories outside the workspace root, with
     /// their access levels.
@@ -140,6 +143,7 @@ impl ToolExecutor {
             auto_mode_config: None,
             auto_mode_hints: super::auto_mode::hint_handle(),
             policy_override: lofi_code::policy::PolicyOverride::default(),
+            refusals: lofi_code::policy::RefusalCount::default(),
             skills_dir: None,
             grants: Vec::new(),
             memory: None,
@@ -174,6 +178,7 @@ impl ToolExecutor {
                 .with_memory(self.memory.clone());
                 session.auto_mode.clone_from(&self.auto_mode);
                 session.policy_override = self.policy_override.clone();
+                session.refused = self.refusals.clone();
                 session.truncate = self.truncate;
                 session.jobs = self.jobs.clone();
                 session.timers = self.timers.clone();
@@ -393,6 +398,12 @@ impl ToolExecutor {
     #[must_use]
     pub fn policy_override(&self) -> lofi_code::policy::PolicyOverride {
         self.policy_override.clone()
+    }
+
+    /// The run's count of bash calls the shell policy held back, live.
+    #[must_use]
+    pub fn refusals(&self) -> lofi_code::policy::RefusalCount {
+        self.refusals.clone()
     }
 
     /// Execute through the same path as the native agent.

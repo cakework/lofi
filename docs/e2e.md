@@ -1,6 +1,6 @@
 # End-to-end testing
 
-The process-level test target is declared in `lofi/Cargo.toml` and implemented in `lofi/e2e/`. Each test spawns the compiled `lofi` binary in print mode or inside a pseudo-terminal (PTY, a virtual terminal device). Every child process runs against temporary configuration, policy, state, and workspace directories paired with a local mock HTTP server. Because all model traffic stays on loopback, the suite needs no API keys and makes no external network calls. The target currently contains 297 tests.
+The process-level test target is declared in `lofi/Cargo.toml` and implemented in `lofi/e2e/`. Each test spawns the compiled `lofi` binary in print mode or inside a pseudo-terminal (PTY, a virtual terminal device). Every child process runs against temporary configuration, policy, state, and workspace directories paired with a local mock HTTP server. Because all model traffic stays on loopback, the suite needs no API keys and makes no external network calls. The target currently contains 305 tests.
 
 ## Run the suite
 
@@ -44,15 +44,15 @@ The test counts below come directly from `cargo test -p lofi --test e2e --offlin
 | Module | Tests | Main coverage |
 | --- | ---: | --- |
 | `agent` | 25 | System prompts, skills, thinking controls, loop recovery, retries, directory grants, tool errors, cancellation, and durable partial rounds. |
-| `backends` | 63 | Fake Claude CLI child processes: handshake validation, reported and aliased models, effort flags, session resume, compaction, cost deltas, jobs, subagents, backend switching, and CLI evaluators. |
-| `cli` | 28 | Help and version flags, print mode, informational subcommands, `-e` environment injection, startup validation, session listing and pruning, signals, and reasoning replay. |
-| `configuration` | 11 | `[auto_mode]` evaluation, reserved `[[ask]]` rules, rejected legacy `mode` keys, resolved and redacted environment values, model discovery cache fallback, and secret boundaries. |
+| `backends` | 64 | Fake Claude CLI child processes: handshake validation, reported and aliased models, effort flags, session resume, compaction, cost deltas, jobs, subagents, backend switching, and CLI evaluators. |
+| `cli` | 30 | Help and version flags, print mode, informational subcommands, `-e` environment injection, startup validation, session listing and pruning, signals, and reasoning replay. |
+| `configuration` | 16 | `[auto_mode]` evaluation, reserved `[[ask]]` rules, rejected legacy `mode` keys, resolved and redacted environment values, bash approval modes and refused-command counts, model discovery cache fallback, and secret boundaries. |
 | `native_tools` | 22 | File, search, docs, skill, memory, recall, result, image, and background-job APIs plus interactive PTY jobs, key sequences, signals, dimensions, and idle detection. |
 | `providers` | 19 | All four chat protocols, fragmented SSE chunks, custom headers, `no_auth` providers, premature EOF, long active streams, stalled body timeouts, retry reset after progress, tiers, images, and signed reasoning. |
 | `sessions` | 66 | Transcript creation, resume, tree rollback, job reconciliation, failed and canceled turns, compaction checkpoints, truncated final lines, file permissions, temp leases, and large transcript replay. |
 | `tools` | 14 | End-to-end `exec` tool cycles across all four protocols, parallel and interleaved calls, malformed tool JSON, thinking signatures, Anthropic cache breakpoints, compaction, and resume. |
 | `tui` | 49 | Detail expansion, slash commands, picker modals, approval and path dialogs, queued prompts, `!` and `!!` user shell runs, visual selection and OSC 52 copy, Markdown resize, and terminal cleanup. |
-| Total | 297 | Real-binary coverage across print mode, subcommands, and PTY sessions. |
+| Total | 305 | Real-binary coverage across print mode, subcommands, and PTY sessions. |
 
 ### Provider and stream coverage
 

@@ -467,6 +467,191 @@ fn a_deny_rule_and_yolo_have_process_level_wire_behavior() {
 }
 
 #[test]
+fn a_deny_approval_refuses_an_allowed_command_and_the_record_counts_it() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "denied-approval-call",
+            r#"return await lofi.bash({ cmd: "printf ran > denied-run.txt" });"#,
+        ),
+        text_response("deny approval answer"),
+    ]);
+    // The policy allows everything here, so a command that runs leaves a
+    // file behind: the test fails unless the mode itself blocks the call.
+    let fixture = Fixture::new(&server);
+    let path = fixture.workspace.join("deny-approval.json");
+    let output = fixture.output(&[
+        "--print",
+        "run a denied command",
+        "--approval",
+        "deny",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("1 command was refused by the shell policy"),
+        "stderr={stderr}"
+    );
+    assert!(!fixture.workspace.join("denied-run.txt").exists());
+    // The reason names the mode, so the call was refused by deny-all rather
+    // than by a policy rule.
+    let requests = server.requests();
+    assert!(
+        requests[1].body.contains("deny all commands"),
+        "{}",
+        requests[1].body
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["refused_commands"], 1, "{record}");
+}
+
+#[test]
+fn an_allow_all_approval_runs_a_command_the_policy_would_prompt_for() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "allowed-approval-call",
+            r#"return await lofi.bash({ cmd: "printf ran > allowed-run.txt" });"#,
+        ),
+        text_response("allow approval answer"),
+    ]);
+    let fixture = Fixture::asking(&server);
+    let path = fixture.workspace.join("allow-approval.json");
+    let output = fixture.output(&[
+        "--print",
+        "run an approved command",
+        "--approval",
+        "allow-all",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace.join("allowed-run.txt")).unwrap(),
+        "ran"
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["refused_commands"], 0, "{record}");
+}
+
+#[test]
+fn the_bash_approval_key_sets_the_mode_a_run_starts_in() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "configured-approval-call",
+            r#"return await lofi.bash({ cmd: "printf ran > configured-run.txt" });"#,
+        ),
+        text_response("configured approval answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let config = std::fs::read_to_string(&fixture.config).unwrap();
+    std::fs::write(
+        &fixture.config,
+        format!("{config}\n[bash]\napproval = \"deny\"\n"),
+    )
+    .unwrap();
+    let path = fixture.workspace.join("configured-approval.json");
+    let output = fixture.output(&[
+        "--print",
+        "run a configured command",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fixture.workspace.join("configured-run.txt").exists());
+    let requests = server.requests();
+    assert!(
+        requests[1].body.contains("deny all commands"),
+        "{}",
+        requests[1].body
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["refused_commands"], 1, "{record}");
+}
+
+#[test]
+fn the_approval_flag_overrides_the_configured_mode() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "override-approval-call",
+            r#"return await lofi.bash({ cmd: "printf ran > override-run.txt" });"#,
+        ),
+        text_response("override approval answer"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let config = std::fs::read_to_string(&fixture.config).unwrap();
+    std::fs::write(
+        &fixture.config,
+        format!("{config}\n[bash]\napproval = \"deny\"\n"),
+    )
+    .unwrap();
+    let path = fixture.workspace.join("override-approval.json");
+    let output = fixture.output(&[
+        "--print",
+        "run an overridden command",
+        "--approval",
+        "allow-all",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace.join("override-run.txt")).unwrap(),
+        "ran"
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["refused_commands"], 0, "{record}");
+}
+
+#[test]
+fn a_failed_run_still_reports_the_commands_the_policy_refused() {
+    // The tool round is refused and the next request fails, so the record is
+    // the only place the caller can learn that the run lost a command.
+    let server = MockServer::start(vec![
+        tool_response(
+            "failed-run-approval-call",
+            r#"return await lofi.bash({ cmd: "printf ran > failed-run.txt" });"#,
+        ),
+        MockResponse::error(400, "bad request marker"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let path = fixture.workspace.join("failed-approval.json");
+    let output = fixture.output(&[
+        "--print",
+        "run a refused command",
+        "--approval",
+        "deny",
+        "--summary",
+        path.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success(), "the provider error fails the run");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["status"], "failed", "{record}");
+    assert_eq!(record["refused_commands"], 1, "{record}");
+}
+
+#[test]
 fn a_removed_policy_mode_fails_to_load() {
     let server = MockServer::start(Vec::new());
     let fixture = Fixture::new(&server);

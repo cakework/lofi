@@ -194,7 +194,7 @@ impl App {
             .map_or(0, |(lines, _)| lines.len() as u16)
     }
 
-    /// Persistent chip while `/policy` set a non-default approval mode.
+    /// Persistent chip while the approval mode differs from the default.
     pub(crate) fn policy_badge(&self) -> Option<String> {
         let mode = self.policy_override()?.current()?;
         if mode == lofi_core::default_approval_mode(self.auto_mode_configured()) {

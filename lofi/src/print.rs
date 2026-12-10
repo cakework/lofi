@@ -31,6 +31,8 @@ pub(crate) struct PrintOptions {
     pub(crate) summary: Option<PathBuf>,
     /// Where the run keeps its transcript, so a killed run can be resumed.
     pub(crate) session: PrintSession,
+    /// Approval mode this run starts in; `None` keeps the configured mode.
+    pub(crate) approval: Option<lofi_types::BashApprovalMode>,
 }
 
 impl PrintOptions {
@@ -44,6 +46,7 @@ impl PrintOptions {
             env: Vec::new(),
             summary: None,
             session: PrintSession::None,
+            approval: None,
         }
     }
 
@@ -63,6 +66,13 @@ impl PrintOptions {
     #[must_use]
     pub(crate) fn with_summary(mut self, path: impl Into<PathBuf>) -> Self {
         self.summary = Some(path.into());
+        self
+    }
+
+    /// Set the approval mode this run starts in, overriding the config.
+    #[must_use]
+    pub(crate) fn with_approval(mut self, mode: lofi_types::BashApprovalMode) -> Self {
+        self.approval = Some(mode);
         self
     }
 
@@ -109,6 +119,18 @@ pub(crate) async fn run_print(opts: PrintOptions) -> Result<()> {
     // Both run on this task, so a plain cell suffices.
     let summary = std::cell::RefCell::new(PrintSummary::default());
     let result = run_print_turn(&opts, &summary).await;
+    // A caller that only reads the stream would otherwise never learn that
+    // the policy held a command back: the count goes to stderr and into the
+    // record.
+    let refused = summary.borrow().refused();
+    if refused > 0 {
+        let verb = if refused == 1 {
+            "command was"
+        } else {
+            "commands were"
+        };
+        eprintln!("{refused} {verb} refused by the shell policy");
+    }
     if let Some(file) = &mut file {
         let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut record = summary.into_inner();
@@ -225,6 +247,13 @@ async fn run_print_turn(
     // parent's record carries its spend, and no one resumes a child.
     let bootstrap =
         lofi_core::backend::SessionBootstrap::prepare(None, &opts.root, env, false).await?;
+    // `--approval` overrides the mode the config seeded.
+    if let Some(mode) = opts.approval {
+        bootstrap.executor.policy_override().set(Some(mode));
+    }
+    summary
+        .borrow_mut()
+        .watch_refusals(bootstrap.executor.refusals());
     let agent = bootstrap
         .open(opts.backend.as_deref(), opts.model.as_deref())
         .await?;

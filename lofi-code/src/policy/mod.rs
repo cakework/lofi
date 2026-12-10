@@ -13,8 +13,8 @@ pub mod token;
 pub use engine::{Decision, ResolvedPolicy};
 pub use extract::WrapperRuleMap;
 
-/// The startup approval mode in effect when no `/policy` pick was made:
-/// `AskAuto` when auto mode is configured, otherwise `AskManual`.
+/// The built-in mode when no mode is set: `AskAuto` when auto mode is
+/// configured, otherwise `AskManual`.
 #[must_use]
 pub fn default_mode(auto_available: bool) -> lofi_types::BashApprovalMode {
     if auto_available {
@@ -24,13 +24,14 @@ pub fn default_mode(auto_available: bool) -> lofi_types::BashApprovalMode {
     }
 }
 
-/// Shared handle to the session-scoped approval mode picked in `/policy`.
-/// The override never persists.
+/// Shared handle to the approval mode in effect. `[bash] approval` and
+/// `--approval` seed it, and the `/policy` picker changes it for the
+/// session.
 #[derive(Debug, Clone, Default)]
 pub struct PolicyOverride(std::sync::Arc<std::sync::Mutex<Option<lofi_types::BashApprovalMode>>>);
 
 impl PolicyOverride {
-    /// Apply a dialog choice. `None` restores the startup default.
+    /// Apply a dialog choice. `None` restores the built-in default.
     pub fn set(&self, mode: Option<lofi_types::BashApprovalMode>) {
         *self
             .0
@@ -51,5 +52,23 @@ impl PolicyOverride {
     pub fn effective(&self, auto_available: bool) -> lofi_types::BashApprovalMode {
         self.current()
             .unwrap_or_else(|| default_mode(auto_available))
+    }
+}
+
+/// Shared count of bash calls the shell policy held back in one run. The
+/// executor owns one, every tool session of the run gets a clone, and a print
+/// run reads it when the run ends.
+#[derive(Debug, Clone, Default)]
+pub struct RefusalCount(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl RefusalCount {
+    /// Count one command the policy refused.
+    pub fn record(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
 }

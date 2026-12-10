@@ -84,7 +84,7 @@ impl BuiltinTools {
             .policy_override
             .effective(self.session.auto_mode.is_some());
         if mode == lofi_types::BashApprovalMode::DenyAll {
-            return Some(self.blocked_result(cmd, "blocked by session policy: deny all commands"));
+            return Some(self.refuse(cmd, "blocked by session policy: deny all commands"));
         }
         let decision = self.session.shell_policy.evaluate(cmd);
         let suffix = decision
@@ -108,7 +108,7 @@ impl BuiltinTools {
                     decision.reason_without_steering()
                 };
                 let output = format!("blocked by shell policy: {reason}{suffix}");
-                Some(self.blocked_result(cmd, &output))
+                Some(self.refuse(cmd, &output))
             }
             lofi_types::PolicyAction::Ask => {
                 if mode == lofi_types::BashApprovalMode::AllowAll {
@@ -156,11 +156,11 @@ impl BuiltinTools {
                         } else {
                             format!("requires confirmation: {}{}", decision.reason, suffix)
                         };
-                        Some(self.blocked_result(cmd, &reason))
+                        Some(self.refuse(cmd, &reason))
                     }
                     // The user never came back, so the command is refused on
                     // the tool's own authority rather than left waiting.
-                    AskVerdict::TimedOut => Some(self.blocked_result(
+                    AskVerdict::TimedOut => Some(self.refuse(
                         cmd,
                         &format!("approval timed out: {}{}", decision.reason, suffix),
                     )),
@@ -206,6 +206,14 @@ impl BuiltinTools {
             "duration_ms": duration_ms,
             "status": status,
         })
+    }
+
+    /// The one refusal path: count the call for the run's report, then build
+    /// the result that says policy held the command back. A steering refusal
+    /// does not come through here: it names its own opt-out instead.
+    fn refuse(&self, cmd: &str, output: &str) -> Value {
+        self.session.refused.record();
+        self.blocked_result(cmd, output)
     }
 
     /// Shared result shape for a command that did not run (denied, steered,
@@ -761,6 +769,43 @@ mod tests {
             None,
         );
         (dir, tools)
+    }
+
+    #[tokio::test]
+    async fn a_steering_refusal_is_not_counted_and_a_deny_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = crate::policy::ResolvedPolicy {
+            allow: Vec::new(),
+            ask: Vec::new(),
+            deny: vec![lofi_types::CommandEntry {
+                match_str: "cargo".to_string(),
+                mode: lofi_types::MatchMode::Prefix,
+            }],
+            wrappers: std::collections::HashMap::new(),
+            redirects: lofi_types::RedirectPolicy::default(),
+            heredocs: lofi_types::HeredocPolicy::default(),
+            yolo: false,
+        };
+        let tmp = dir.path().join("lofi-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tools = BuiltinTools::with_skills_dir(
+            dir.path().to_path_buf(),
+            None,
+            tmp,
+            crate::BashEnv::default(),
+            policy,
+            None,
+            None,
+            None,
+        );
+
+        // Steering refuses on its own authority and names its own opt-out, so
+        // it is not a policy refusal the run's count should report.
+        assert!(tools.check_policy("sleep 30", true).await.is_some());
+        assert_eq!(tools.session.refused.get(), 0);
+
+        assert!(tools.check_policy("cargo --version", true).await.is_some());
+        assert_eq!(tools.session.refused.get(), 1);
     }
 
     #[tokio::test]

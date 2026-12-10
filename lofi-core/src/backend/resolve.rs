@@ -148,8 +148,16 @@ impl BackendFactory {
     /// # Errors
     /// Propagates session temporary directory creation.
     pub fn executor(&self) -> Result<ToolExecutor> {
-        Ok(ToolExecutor::new(&self.root, &self.config, &self.env)?
-            .with_subagent_support(self.support()))
+        let executor = ToolExecutor::new(&self.root, &self.config, &self.env)?
+            .with_subagent_support(self.support());
+        // `[bash] approval` seeds the mode a run starts in, so every executor
+        // this factory builds starts in the configured mode, including the
+        // first one the model switcher opens. The `--approval` flag and the
+        // `/policy` picker override it afterwards.
+        if let Some(mode) = self.config.bash.approval {
+            executor.policy_override().set(Some(mode));
+        }
+        Ok(executor)
     }
 
     /// What a subagent hook resolves model overrides with.

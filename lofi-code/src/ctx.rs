@@ -293,6 +293,8 @@ pub struct ToolSession {
     pub grants: Vec<GrantedDir>,
     pub auto_mode: Option<AutoModeFn>,
     pub policy_override: crate::policy::PolicyOverride,
+    /// Bash calls the shell policy held back in this run.
+    pub refused: crate::policy::RefusalCount,
     pub skills_dir: Option<PathBuf>,
     pub memory: Option<lofi_types::HostFile>,
     pub truncate: lofi_types::TruncateConfig,
@@ -321,6 +323,7 @@ impl ToolSession {
             grants: Vec::new(),
             auto_mode: None,
             policy_override: crate::policy::PolicyOverride::default(),
+            refused: crate::policy::RefusalCount::default(),
             skills_dir: None,
             memory: None,
             truncate: lofi_types::TruncateConfig::default(),

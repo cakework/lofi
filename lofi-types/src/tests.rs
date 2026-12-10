@@ -682,6 +682,23 @@ fn bash_config_serde_round_trip() {
 }
 
 #[test]
+fn bash_approval_mode_parses_every_config_name() {
+    for (text, expected) in [
+        ("allow-all", BashApprovalMode::AllowAll),
+        ("ask", BashApprovalMode::AskManual),
+        ("ask-manual", BashApprovalMode::AskManual),
+        ("ask-auto", BashApprovalMode::AskAuto),
+        ("deny", BashApprovalMode::DenyAll),
+        ("deny-all", BashApprovalMode::DenyAll),
+    ] {
+        let cfg: BashConfig = serde_json::from_str(&format!(r#"{{"approval":"{text}"}}"#)).unwrap();
+        assert_eq!(cfg.approval, Some(expected), "{text}");
+    }
+    let cfg: BashConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(cfg.approval, None, "the key stays unset by default");
+}
+
+#[test]
 fn auto_compact_config_serde_defaults() {
     let cfg: AutoCompactConfig = serde_json::from_str("{}").unwrap();
     assert!(cfg.enable);

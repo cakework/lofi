@@ -179,6 +179,10 @@ pub struct BashConfig {
     /// it. Values are redacted from output. `None` by default.
     #[serde(default)]
     pub env_file: Option<PathBuf>,
+    /// Approval mode the run starts in. When unset, the run starts in `ask`,
+    /// or `ask-auto` when auto mode is configured.
+    #[serde(default)]
+    pub approval: Option<BashApprovalMode>,
 }
 
 impl Default for BashConfig {
@@ -187,6 +191,7 @@ impl Default for BashConfig {
             strip_env: default_true(),
             pass_env: Vec::new(),
             env_file: None,
+            approval: None,
         }
     }
 }
@@ -348,19 +353,23 @@ pub enum PolicyAction {
     Deny,
 }
 
-/// Session-scoped bash approval mode, chosen in the `/policy` dialog. It
-/// never persists: every session starts in `AskManual`, or `AskAuto` when
-/// auto mode is configured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Bash approval mode: what a `bash` call does with an `ask` decision, and
+/// whether `allow` decisions run unprompted. `[bash] approval` seeds the mode
+/// a run starts in, the `/policy` picker changes it for the session, and
+/// `--approval` sets it for one print run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum BashApprovalMode {
     /// Auto-approve `allow` and `ask` decisions without prompting;
     /// explicit `deny` rules still block.
     AllowAll,
     /// Honor the policy; an `ask` decision prompts the user.
+    #[serde(rename = "ask", alias = "ask-manual")]
     AskManual,
     /// Honor the policy; an `ask` decision goes to auto-mode evaluation.
     AskAuto,
     /// Block every command, including ones the policy allows.
+    #[serde(rename = "deny", alias = "deny-all")]
     DenyAll,
 }
 

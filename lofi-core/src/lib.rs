@@ -30,7 +30,7 @@ pub use lifecycle::{
     SettledCompaction,
 };
 pub(crate) use lofi_code::compact_hook::CodeCompactionHook;
-pub use lofi_code::policy::{default_mode as default_approval_mode, PolicyOverride};
+pub use lofi_code::policy::{default_mode as default_approval_mode, PolicyOverride, RefusalCount};
 pub use lofi_code::tools::{
     JobAttributes, JobColor, JobInfo, JobNotice, JobRegistry, JobScreen, JobScreenLine, JobSpan,
     JobStyle, TimerInfo, TimerRegistry,

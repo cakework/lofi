@@ -40,6 +40,7 @@ You can combine the flags below with interactive sessions or `--print` runs. Fla
 | `--no-session` | Do not write a session transcript. |
 | `--session` | With `--print`, save a transcript so a later run can resume it. |
 | `--summary <FILE>` | With `--print`, write one JSON summary record of the run to `<FILE>`. |
+| `--approval <MODE>` | With `--print`, set the bash approval mode to `ask`, `ask-auto`, `allow-all`, or `deny`, overriding `[bash] approval`. |
 
 ### Subcommands
 
@@ -87,6 +88,7 @@ lofi --print "Fix the failing test" --summary /tmp/run.json
 | `usage` | Accumulated `input_tokens`, `output_tokens`, `cache_read_tokens`, and `cache_write_tokens` across rounds. |
 | `cost` | Accumulated USD cost for the parent turn. Add `subagents.cost` for total run spend. |
 | `subagents` | Subagent token totals plus `cost` in USD. |
+| `refused_commands` | Number of `bash` calls the shell policy held back, including ones inside subagents. |
 | `stop_reason` | Final provider stop reason when one was reported. |
 | `duration_ms` | Wall-clock run duration in milliseconds from process start to exit. |
 | `error` | Error message when the run failed, or `null` on completion. |

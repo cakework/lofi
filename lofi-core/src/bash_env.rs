@@ -137,6 +137,7 @@ mod tests {
             strip_env: true,
             pass_env: Vec::new(),
             env_file: None,
+            approval: None,
         };
         let env = resolve_bash_env(&cfg, &[("EXAMPLE_KEY".to_string(), "secret".to_string())]);
         assert!(env

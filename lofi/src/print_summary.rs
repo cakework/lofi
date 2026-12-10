@@ -55,6 +55,9 @@ pub(crate) struct PrintSummary {
     subagent_cost: f64,
     /// The session this run wrote or resumed; absent when it kept none.
     session: Option<String>,
+    /// Counts the bash calls the shell policy held back, live from the
+    /// executor. `None` before the executor exists.
+    refusals: Option<lofi_core::RefusalCount>,
 }
 
 impl PrintSummary {
@@ -67,6 +70,19 @@ impl PrintSummary {
     /// Name the session a driver resumes this run by.
     pub(crate) fn set_session(&mut self, id: String) {
         self.session = Some(id);
+    }
+
+    /// Follow the executor's refusal count, so a run that fails early still
+    /// reports what the policy held back.
+    pub(crate) fn watch_refusals(&mut self, refusals: lofi_core::RefusalCount) {
+        self.refusals = Some(refusals);
+    }
+
+    /// Bash calls the shell policy held back so far.
+    pub(crate) fn refused(&self) -> u64 {
+        self.refusals
+            .as_ref()
+            .map_or(0, lofi_core::RefusalCount::get)
     }
 
     /// Reconcile the record with the error the run returned. A consumer
@@ -170,6 +186,9 @@ impl PrintSummary {
             "subagents": usage_json(&self.subagents, Some(self.subagent_cost)),
             "stop_reason": self.stop_reason.and_then(|reason| serde_json::to_value(reason).ok()),
             "session": self.session,
+            // The policy can degrade a patch without failing the run, so the
+            // count is part of the record a caller gates on.
+            "refused_commands": self.refused(),
             "duration_ms": wall_ms,
             "error": error,
         })

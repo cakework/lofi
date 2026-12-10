@@ -497,7 +497,7 @@ Every workspace shares a persistent notes file at `$XDG_STATE_HOME/lofi/states/<
 
 ## Bash environment
 
-The `[bash]` table controls which environment variables reach `lofi.bash` and `lofi.jobSpawn` child processes. Any variable forwarded through `pass_env` or `env_file` has its value replaced with `[redacted]` in captured command output, and `env_file` entries override matching keys from `pass_env`. Keep `env_file` outside the workspace root so file tools cannot read raw secret values directly:
+The `[bash]` table controls which environment variables reach `lofi.bash` and `lofi.jobSpawn` child processes, and which approval mode a run starts in. Any variable forwarded through `pass_env` or `env_file` has its value replaced with `[redacted]` in captured command output, and `env_file` entries override matching keys from `pass_env`. Keep `env_file` outside the workspace root so file tools cannot read raw secret values directly:
 
 ```toml
 [bash]
@@ -511,6 +511,9 @@ env_file = "~/.config/lofi/secrets.env"
 | `strip_env` | boolean | `true` | Reset the child environment to a minimal baseline (`PATH`, `HOME`, locale, and `-e` flags). Setting `false` exposes the full parent environment. |
 | `pass_env` | string array | empty | Parent environment variable names copied into the child and replaced with `[redacted]` in captured output. |
 | `env_file` | path | none | `KEY=VALUE` file (`~` expanded) loaded into the child environment with values redacted from output. |
+| `approval` | `ask`, `ask-auto`, `allow-all`, or `deny` | unset | Approval mode the run starts in. When unset, the run starts in `ask`, or `ask-auto` when `[auto_mode]` is enabled. |
+
+A print run can set the mode for one run with `--approval ask|ask-auto|allow-all|deny`, and the `/policy` picker changes it for the rest of an interactive session. At exit, a print run writes how many commands the shell policy held back into its `--summary` record as `refused_commands`, and when the count is not zero it also names the count on stderr, so a caller can fail a run whose patch may have depended on a command that never ran. The count covers every refusal a rule or a mode makes, including ones inside subagents. It leaves out two cases: a steering refusal, because steering names its own opt-out rather than blocking the command, and an approval wait that the call's own deadline cut short.
 
 ## Truncation and images
 

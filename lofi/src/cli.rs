@@ -42,8 +42,36 @@ struct Cli {
     /// Write a transcript of the print-mode run so it can be resumed
     #[arg(long, requires = "print")]
     session: bool,
+    /// Set the bash approval mode for this run
+    #[arg(long, value_name = "MODE", requires = "print", value_enum)]
+    approval: Option<ApprovalMode>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// The bash approval mode `--approval` accepts.
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum ApprovalMode {
+    /// Honor the policy; a print run refuses every `ask` decision
+    Ask,
+    /// Honor the policy; auto-mode evaluation answers `ask` decisions when
+    /// `[auto_mode]` is configured
+    AskAuto,
+    /// Approve `allow` and `ask` decisions; `deny` rules still block
+    AllowAll,
+    /// Block every command, including ones the policy allows
+    Deny,
+}
+
+impl From<ApprovalMode> for lofi_types::BashApprovalMode {
+    fn from(mode: ApprovalMode) -> Self {
+        match mode {
+            ApprovalMode::Ask => Self::AskManual,
+            ApprovalMode::AskAuto => Self::AskAuto,
+            ApprovalMode::AllowAll => Self::AllowAll,
+            ApprovalMode::Deny => Self::DenyAll,
+        }
+    }
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -312,6 +340,9 @@ fn build_print_opts(
 ) -> anyhow::Result<PrintOptions> {
     let mut opts = PrintOptions::new(prompt, root);
     opts.backend.clone_from(&cli.backend);
+    if let Some(mode) = cli.approval {
+        opts = opts.with_approval(mode.into());
+    }
     if let Some(m) = &cli.model {
         opts = opts.with_model(m);
     }
