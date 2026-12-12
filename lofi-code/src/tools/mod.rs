@@ -386,20 +386,31 @@ impl BuiltinTools {
         roots
     }
 
-    /// The roots a mutation may use without a prompt: write grants plus
-    /// the memory file.
+    /// The roots a mutation may use without a prompt: the session temp
+    /// directory, write grants, and the memory file.
     fn write_roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = self
-            .session
-            .grants
-            .iter()
-            .filter(|g| g.access.allows(lofi_types::Access::Write))
-            .map(|g| g.dir.clone())
-            .collect();
+        let mut roots: Vec<PathBuf> = Vec::with_capacity(2 + self.session.grants.len());
+        roots.push(self.tmp_root());
+        roots.extend(
+            self.session
+                .grants
+                .iter()
+                .filter(|g| g.access.allows(lofi_types::Access::Write))
+                .map(|g| g.dir.clone()),
+        );
         if let Some(memory) = &self.session.memory {
             roots.push(memory.path.clone());
         }
         roots
+    }
+
+    /// The canonical session temp directory, which reads and writes both
+    /// reach without a prompt.
+    fn tmp_root(&self) -> PathBuf {
+        self.session
+            .tmp_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.session.tmp_dir.clone())
     }
 
     /// Resolves a read-only tool path against the workspace root, the
@@ -416,24 +427,26 @@ impl BuiltinTools {
     }
 
     /// Resolves a mutation path. Relative paths land under the workspace
-    /// root; a builtin read root stays read-only without a prompt, except
-    /// the memory file, which stays writable. A write anywhere else —
-    /// inside a read-only grant or outside every root — offers a
-    /// one-directory write grant first: the host widens a covering
-    /// read-only grant or grants fresh access, and remembers the answer.
+    /// root. The session temp directory, the memory file, and every write
+    /// grant are writable without a prompt; the skill directories stay
+    /// read-only. A write anywhere else — inside a read-only grant or
+    /// outside every root — offers a one-directory write grant first: the
+    /// host widens a covering read-only grant or grants fresh access, and
+    /// remembers the answer.
     pub(super) async fn resolve_mutate(&self, p: &str) -> Result<PathBuf> {
-        // Writable without a prompt: the workspace root, write grants, and
-        // the memory file.
+        // Writable without a prompt: the workspace root, the session temp
+        // directory, write grants, and the memory file.
         if let Ok((resolved, _)) = resolve_for_read(&self.session.root, &self.write_roots(), p) {
             return Ok(resolved);
         }
-        // A builtin read root (tmp, skills) is read-only without a prompt:
-        // no grant names it, so a widening prompt has nothing to widen.
+        // A read-only builtin root (the skill directories) cannot be
+        // widened: no grant names it, so a prompt has nothing to widen.
+        let tmp = self.tmp_root();
         let builtin: Vec<PathBuf> = self
             .session
             .read_roots
             .iter()
-            .filter(|r| self.session.memory.as_ref().is_none_or(|m| *r != &m.path))
+            .filter(|r| **r != tmp && self.session.memory.as_ref().is_none_or(|m| *r != &m.path))
             .cloned()
             .collect();
         if resolve_for_read(&self.session.root, &builtin, p).is_ok() {
@@ -554,10 +567,10 @@ mod tests {
         (dir, tools)
     }
 
-    /// A bundle whose registered read root (`tmp_dir`) sits outside the
-    /// workspace root, like the real session temporary directory.
-    fn tools_in(root: PathBuf, tmp_dir: PathBuf) -> BuiltinTools {
-        let policy = crate::policy::ResolvedPolicy {
+    /// A policy that allows every command, so a test exercises the file
+    /// tools rather than the shell rules.
+    fn yolo_policy() -> crate::policy::ResolvedPolicy {
+        crate::policy::ResolvedPolicy {
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
@@ -566,8 +579,13 @@ mod tests {
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
             yolo: true,
-        };
-        BuiltinTools::with_tool_cb(root, None, tmp_dir, BashEnv::default(), policy, None)
+        }
+    }
+
+    /// A bundle whose registered read root (`tmp_dir`) sits outside the
+    /// workspace root, like the real session temporary directory.
+    fn tools_in(root: PathBuf, tmp_dir: PathBuf) -> BuiltinTools {
+        BuiltinTools::with_tool_cb(root, None, tmp_dir, BashEnv::default(), yolo_policy(), None)
     }
 
     /// A host-owned target with the state-tree modes, the way the host
@@ -1910,9 +1928,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_under_a_read_root_is_read_only_without_a_prompt() {
-        // The read root must sit outside the workspace root, like the real
-        // session temporary directory, for the read-only contract to apply.
+    async fn write_under_the_tmp_root_needs_no_prompt() {
         let ws = tempdir().unwrap();
         let tmp = tempdir().unwrap();
         let tools = tools_in(ws.path().to_path_buf(), tmp.path().to_path_buf());
@@ -1927,12 +1943,43 @@ mod tests {
             .join("out.txt")
             .to_string_lossy()
             .into_owned();
+        tools
+            .write(json!({ "path": path, "text": "x" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tools.tmp_dir().join("out.txt")).unwrap(),
+            "x"
+        );
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_under_a_skill_dir_is_read_only_without_a_prompt() {
+        // Reading a skill script is built in; writing one is not, and no
+        // grant names the directory, so there is nothing to widen.
+        let ws = tempdir().unwrap();
+        let tmp = tempdir().unwrap();
+        let skills = tempdir().unwrap();
+        let session = crate::ToolSession::new(
+            ws.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            BashEnv::default(),
+            yolo_policy(),
+        )
+        .with_skills_dir(Some(skills.path().to_path_buf()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let tools = BuiltinTools::from_session(Arc::new(session)).with_approve_dir(Some(
+            recording_hook(Some(skills.path().to_path_buf()), asked.clone()),
+        ));
+
+        let path = skills.path().join("out.txt").to_string_lossy().into_owned();
         let err = tools
             .write(json!({ "path": path, "text": "x" }))
             .await
             .unwrap_err();
         assert!(err.to_string().contains("path is read-only"), "got: {err}");
-        assert!(!tools.tmp_dir().join("out.txt").exists());
+        assert!(!skills.path().join("out.txt").exists());
         assert!(asked.lock().unwrap().is_empty());
     }
 

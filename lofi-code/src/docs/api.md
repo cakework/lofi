@@ -4,7 +4,7 @@ The agent's single tool is `exec`. Inside `exec` code, call async functions on
 the global `lofi` object. Use `await`. Tool results are objects: coercing one
 to a string (template interpolation, `String()`, `+`) throws, so read its fields
 or `JSON.stringify` it. All file paths are resolved against the
-workspace root. Read-only tools also accept absolute paths under registered roots, such as `lofi.tmpDir` and skill directories, and under granted directories. Relative paths that escape the workspace root are rejected. An absolute path outside every allowed root asks the user to grant the project root that holds it: read-only or read and write, covering that root and its subdirectories and remembered across sessions. The project root is the nearest ancestor holding a version-control marker (`.git`, `.jj`, and others) or, failing that, a build manifest such as `Cargo.toml` or `package.json`, so one grant covers the whole checkout. A prompt also offers the requested directory alone, and a path above the home directory is never offered as a root. A write under a read-only grant asks the user to widen it. Use an absolute path to reach a granted directory.
+workspace root. Read-only tools also accept absolute paths under registered roots, such as `lofi.tmpDir` and skill directories, and under granted directories. The session temp directory is read and write, so a file tool writes under it without a prompt; a skill directory is read-only. Relative paths that escape the workspace root are rejected. An absolute path outside every allowed root asks the user to grant the project root that holds it: read-only or read and write, covering that root and its subdirectories and remembered across sessions. The project root is the nearest ancestor holding a version-control marker (`.git`, `.jj`, and others) or, failing that, a build manifest such as `Cargo.toml` or `package.json`, so one grant covers the whole checkout. A prompt also offers the requested directory alone, and a path above the home directory is never offered as a root. A write under a read-only grant asks the user to widen it. Use an absolute path to reach a granted directory.
 
 ## Work handles
 
@@ -99,7 +99,7 @@ matching/context rows, or 8 MB of total output (narrow the `path` or `regex`).
 Write a file, creating parent directories as needed.
 
 **Parameters:**
-- `path` (string, required) — file path relative to workspace root.
+- `path` (string, required) — a workspace-relative file path, or an absolute path under a writable root: the session temp directory or a write grant. Tilde (`~`) is not expanded.
 - `text` (string, required) — content to write.
 
 **Returns:** `{ ok, content }` — `content` echoes the text written.
@@ -402,8 +402,9 @@ cancels its own timers, not the session's.
 ## lofi.tmpDir
 
 A string property: the absolute path to the per-session tmp directory backing
-`lofi.bash` full-output logs. This directory is a read root — `lofi.read`,
-`lofi.ls`, `lofi.find`, and `lofi.grep` can access files under it.
+`lofi.bash` full-output logs. This directory is read and write: the file tools
+reach files under it without a prompt, and `lofi.write` can put a scratch file
+there.
 
 ## lofi.memory()
 

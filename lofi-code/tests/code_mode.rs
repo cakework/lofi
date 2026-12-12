@@ -526,14 +526,23 @@ async fn exec_bash_read_pages_bash_log() {
 }
 
 #[tokio::test]
-async fn exec_tmp_dir_exposed() {
+async fn exec_tmp_dir_is_read_and_write() {
+    // The temp directory is a built-in root: reads reach it without a
+    // prompt, and so do writes, so a scratch file needs no grant.
     let dir = tempfile::tempdir().unwrap();
-    let src = "return lofi.tmpDir;";
+    let src = r#"
+const path = lofi.tmpDir + "/probe/scratch.txt";
+await lofi.write({ path, text: "scratch" });
+const back = await lofi.read(path);
+return { tmpDir: lofi.tmpDir, content: back.content };
+"#;
     let res = exec(src, &ctx(dir.path()), &ExecOptions::default())
         .await
         .unwrap();
-    let s: &str = res.value.as_str().unwrap();
+    let s: &str = res.value["tmpDir"].as_str().unwrap();
     assert!(s.contains("lofi-test"), "tmpDir should be exposed: {s}");
+    let content: &str = res.value["content"].as_str().unwrap();
+    assert_eq!(content, "scratch");
 }
 
 #[tokio::test]

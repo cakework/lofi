@@ -557,7 +557,7 @@ max_delay_ms = 60000
 
 ## Workspace directories
 
-Built-in file tools (`read`, `ls`, `find`, `grep`, `write`, `edit`, and `patch`) resolve relative paths inside the workspace root and reject `..` escapes. For paths outside the workspace, read-only tools automatically allow built-in roots such as `lofi.tmpDir` and skill directories. These directory grants govern file tools only, whereas `lofi.bash` runs on the host under `policy.toml`.
+Built-in file tools (`read`, `ls`, `find`, `grep`, `write`, `edit`, and `patch`) resolve relative paths inside the workspace root and reject `..` escapes. For paths outside the workspace, read-only tools automatically allow built-in roots such as `lofi.tmpDir` and skill directories. File tools also write under `lofi.tmpDir` without a prompt; a skill directory stays read-only. These directory grants govern file tools only, whereas `lofi.bash` runs on the host under `policy.toml`.
 
 When a file tool requests an unapproved external path, Lofi opens one grant prompt. That prompt offers either the enclosing project root (detected from `.git`, `.jj`, `Cargo.toml`, or `package.json` below `$HOME`) or the requested directory alone. Read operations ask for `read` access, write operations ask for `write` access, and a later write inside a `read` directory asks to widen that grant. Accepted grants are saved per workspace in `$XDG_STATE_HOME/lofi/states/<workspace-key>/state.json`, while declined requests remain unapproved and prompt again if retried.
 
