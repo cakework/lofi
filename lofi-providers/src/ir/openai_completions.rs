@@ -781,7 +781,7 @@ mod tests {
     fn gemini_extra_content_signature_round_trips_on_tool_call() {
         for namespace in ["google", "vertex"] {
             let mut model = model();
-            model.provider = "plexus".to_string();
+            model.provider = "sample".to_string();
             model.id = "google/gemini-3.7-flash".to_string();
             let mut state = ChatMapperState {
                 provider: model.provider.clone(),
@@ -803,7 +803,7 @@ mod tests {
             assert_eq!(
                 message.blocks[1],
                 ContentBlock::PartSignature {
-                    provider: "plexus".to_string(),
+                    provider: "sample".to_string(),
                     model: "google/gemini-3.7-flash".to_string(),
                     format: PartSignatureFormat::OpenAiExtraContent {
                         namespace: namespace.to_string(),
@@ -824,7 +824,7 @@ mod tests {
     #[test]
     fn delayed_extra_content_signature_targets_its_tool_call() {
         let mut state = ChatMapperState {
-            provider: "plexus".to_string(),
+            provider: "sample".to_string(),
             model: "google/gemini-3.7-flash".to_string(),
             ..ChatMapperState::default()
         };
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn a_replaced_pending_signature_releases_its_bytes() {
         let mut state = ChatMapperState {
-            provider: "plexus".to_string(),
+            provider: "sample".to_string(),
             model: "google/gemini-3.7-flash".to_string(),
             ..ChatMapperState::default()
         };
@@ -927,7 +927,7 @@ mod tests {
     #[test]
     fn a_pending_signature_is_replaced_at_the_count_limit() {
         let mut state = ChatMapperState {
-            provider: "plexus".to_string(),
+            provider: "sample".to_string(),
             model: "google/gemini-3.7-flash".to_string(),
             ..ChatMapperState::default()
         };

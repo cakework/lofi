@@ -307,12 +307,12 @@ fn automatic_policy_approval_uses_a_discovered_model() {
         &fixture.config,
         format!(
             r#"{config}
-[providers.plexus]
+[providers.sample]
 base_url = "{}"
 api_type = "openai-completions"
 no_auth = true
 
-[providers.plexus.auto_models]
+[providers.sample.auto_models]
 enabled = true
 models_url = "{}/models"
 auth = false
@@ -329,7 +329,7 @@ ttl_seconds = 3600
 enable = true
 max_tokens = 4096
 model = "remote-evaluator"
-provider = "plexus"
+provider = "sample"
 "#,
     )
     .unwrap();

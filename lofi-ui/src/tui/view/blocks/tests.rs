@@ -57,7 +57,7 @@ fn running_subagent(activity: &str) -> lofi_core::SubagentRunning {
         elapsed_ms: 65_000,
         task: "survey the parser".to_string(),
         activity: activity.to_string(),
-        model: Some("plexus/gpt-6.1-sol:high".to_string()),
+        model: Some("sample/gpt-6.1-sol:high".to_string()),
         cost: Some(0.0123),
     }
 }
@@ -106,14 +106,14 @@ fn a_subagent_row_shows_what_the_run_is_doing_and_drops_it_before_the_model() {
         wide.contains("subagent ab12: Exec: Map the parser"),
         "{wide}"
     );
-    assert!(wide.contains("plexus/gpt-6.1-sol:high"), "{wide}");
+    assert!(wide.contains("sample/gpt-6.1-sol:high"), "{wide}");
     assert!(wide.contains("$0.01"), "{wide}");
     assert!(wide.trim_end().ends_with("1m"), "{wide}");
     // A narrow row keeps the identity, the spend, and the clock, and cuts
     // the message instead.
     let narrow = &block_rows(&a, 44, &[], std::slice::from_ref(&run), &[])[0];
     assert_eq!(crate::tui::view::prim::width(narrow), 44);
-    assert!(!narrow.contains("plexus"), "{narrow}");
+    assert!(!narrow.contains("sample"), "{narrow}");
     assert!(narrow.starts_with("┆ subagent ab12: "), "{narrow}");
     assert!(narrow.contains("$0.01"), "{narrow}");
     assert!(narrow.trim_end().ends_with("1m"), "{narrow}");
@@ -271,7 +271,7 @@ fn a_truncated_subagent_body_still_names_the_model() {
         "id": "s1",
         "status": "completed",
         "result": "done",
-        "model": "plexus/gpt-6.1-sol:high",
+        "model": "sample/gpt-6.1-sol:high",
         "truncated": true,
         "full_bytes": 4096
     })
@@ -288,7 +288,7 @@ fn a_truncated_subagent_body_still_names_the_model() {
     let body = native_body(&tool);
     assert_eq!(
         body.notice.as_deref(),
-        Some("(completed, plexus/gpt-6.1-sol:high) (truncated, 4096 bytes)")
+        Some("(completed, sample/gpt-6.1-sol:high) (truncated, 4096 bytes)")
     );
 }
 
@@ -444,7 +444,7 @@ fn every_tool_renders_a_body_without_raw_json() {
         ),
         (
             "models",
-            serde_json::json!({"models": [{"model": "plexus/glm-5.3", "name": "GLM"}]}),
+            serde_json::json!({"models": [{"model": "sample/glm-5.3", "name": "GLM"}]}),
         ),
         (
             "recall",

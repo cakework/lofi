@@ -1372,7 +1372,7 @@ fn subagent_rows_name_the_model_the_live_cost_and_the_elapsed_time() {
         running: true,
         preview: "fix the parser".into(),
         file: None,
-        model: Some("plexus/gpt-6.1-sol:high".into()),
+        model: Some("sample/gpt-6.1-sol:high".into()),
         cost: Some(0.0123),
         elapsed_ms: 65_000,
     }];
@@ -1381,7 +1381,7 @@ fn subagent_rows_name_the_model_the_live_cost_and_the_elapsed_time() {
     let screen = subagent_screen(&term);
     for expected in [
         "running",
-        "plexus/gpt-6.1-sol:high",
+        "sample/gpt-6.1-sol:high",
         "$0.0123",
         "65s",
         "fix the parser",
@@ -1452,7 +1452,7 @@ fn a_row_that_knows_only_its_label_keeps_the_columns() {
             running: true,
             preview: "fix the lexer".into(),
             file: None,
-            model: Some("plexus/gpt-6.1-sol:high".into()),
+            model: Some("sample/gpt-6.1-sol:high".into()),
             cost: Some(0.0123),
             elapsed_ms: 65_000,
         },

@@ -220,7 +220,7 @@ fn a_result_for_another_turn_is_not_carried_into_this_one() {
 fn strays_keep_the_kind_and_origin_of_their_message() {
     let origin = |model: &str| {
         Some(lofi_types::ModelOrigin {
-            provider: "plexus".to_string(),
+            provider: "sample".to_string(),
             model: model.to_string(),
             api: lofi_types::Api::AnthropicMessages,
         })
