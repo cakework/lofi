@@ -32,17 +32,24 @@ impl BuiltinTools {
     /// The name may contain `/` as a namespace separator (e.g.
     /// `git-workflow/rebase`). `..` and absolute paths are rejected.
     /// # Errors
-    /// Returns [`Error::Tool`] if the skill is not found or the file cannot
-    /// be read.
+    /// Returns [`Error::Tool`] if the skill name is invalid or the skill is not
+    /// found.
     pub async fn skill(&self, name: &str) -> Result<Value> {
         let this = self.clone();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || {
             let (path, source) = this.resolve_skill_path(&name)?;
-            Self::read_skill_file(&path, &name, SKILL_FILE, source)
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            Ok(json!({
+                "ok": true,
+                "name": name,
+                "source": source,
+                "path": path,
+                "dir": dir,
+            }))
         })
         .await
-        .map_err(|e| Error::Tool(format!("skill read join: {e}")))?
+        .map_err(|e| Error::Tool(format!("skill resolve join: {e}")))?
     }
 
     fn resolve_skill_path(&self, name: &str) -> Result<(PathBuf, &'static str)> {
@@ -165,20 +172,6 @@ impl BuiltinTools {
         }
         Ok(())
     }
-
-    fn read_skill_file(path: &Path, name: &str, file: &str, source: &str) -> Result<Value> {
-        let content = read_bounded(path, MAX_SKILL_FILE_BYTES)
-            .map_err(|e| Error::Tool(format!("skill `{name}`: {e}")))?;
-        let skill_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        Ok(json!({
-            "ok": true,
-            "name": name,
-            "source": source,
-            "file": file,
-            "path": skill_dir,
-            "content": content,
-        }))
-    }
 }
 
 /// One discovered skill: its `/`-separated name, one-line description, and
@@ -235,7 +228,7 @@ fn validate_skill_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_description(path: &Path) -> Option<String> {
+pub(crate) fn read_skill_description(path: &Path) -> Option<String> {
     const HEAD_CAP: usize = 16 * 1024;
     let content = match read_head_within_limit(path, HEAD_CAP, MAX_SKILL_FILE_BYTES).ok()? {
         (head, false) => head,
@@ -256,7 +249,11 @@ fn read_description(path: &Path) -> Option<String> {
             read_bounded(path, MAX_SKILL_FILE_BYTES).ok()?
         }
     };
-    crate::skill_metadata::description(&content).or_else(|| {
+    crate::skill_metadata::description(&content)
+}
+
+fn read_description(path: &Path) -> Option<String> {
+    read_skill_description(path).or_else(|| {
         path.parent()
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
@@ -445,7 +442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skill_read_global() {
+    async fn skill_resolve_global() {
         let dir = tempdir().unwrap();
         let skills = tempdir().unwrap();
         make_skill(
@@ -453,19 +450,26 @@ mod tests {
             "testing",
             "# Testing\n\nRun cargo test and clippy.\n",
         );
-        let v = tools(dir.path(), Some(skills.path().to_path_buf()))
-            .skill("testing")
-            .await
-            .unwrap();
+        let t = tools(dir.path(), Some(skills.path().to_path_buf()));
+        let v = t.skill("testing").await.unwrap();
+        let expected_dir = skills.path().join("testing");
+        let expected_path = expected_dir.join(SKILL_FILE);
         assert_eq!(v["ok"], json!(true));
         assert_eq!(v["name"], json!("testing"));
         assert_eq!(v["source"], json!("global"));
-        assert_eq!(v["file"], json!("SKILL.md"));
-        assert!(v["content"].as_str().unwrap().contains("Run cargo test"));
+        assert_eq!(v["path"], json!(expected_path));
+        assert_eq!(v["dir"], json!(expected_dir));
+        assert!(v.get("content").is_none());
+
+        let read = t
+            .read(v["path"].as_str().unwrap(), None, None)
+            .await
+            .unwrap();
+        assert!(read["content"].as_str().unwrap().contains("Run cargo test"));
     }
 
     #[tokio::test]
-    async fn skill_read_namespaced() {
+    async fn skill_resolve_namespaced() {
         let dir = tempdir().unwrap();
         let skills = tempdir().unwrap();
         make_skill(
@@ -473,16 +477,21 @@ mod tests {
             "git-workflow/rebase",
             "# Rebase\n\nRebase workflow.\n",
         );
-        let v = tools(dir.path(), Some(skills.path().to_path_buf()))
-            .skill("git-workflow/rebase")
+        let t = tools(dir.path(), Some(skills.path().to_path_buf()));
+        let v = t.skill("git-workflow/rebase").await.unwrap();
+        assert_eq!(v["name"], json!("git-workflow/rebase"));
+        let read = t
+            .read(v["path"].as_str().unwrap(), None, None)
             .await
             .unwrap();
-        assert_eq!(v["name"], json!("git-workflow/rebase"));
-        assert!(v["content"].as_str().unwrap().contains("Rebase workflow"));
+        assert!(read["content"]
+            .as_str()
+            .unwrap()
+            .contains("Rebase workflow"));
     }
 
     #[tokio::test]
-    async fn skill_read_workspace_overrides_global() {
+    async fn skill_resolve_workspace_overrides_global() {
         let dir = tempdir().unwrap();
         let g_skills = tempdir().unwrap();
         make_skill(g_skills.path(), "ci", "global ci\n");
@@ -491,12 +500,14 @@ mod tests {
             "ci",
             "workspace ci\n",
         );
-        let v = tools(dir.path(), Some(g_skills.path().to_path_buf()))
-            .skill("ci")
+        let t = tools(dir.path(), Some(g_skills.path().to_path_buf()));
+        let v = t.skill("ci").await.unwrap();
+        assert_eq!(v["source"], json!("workspace"));
+        let read = t
+            .read(v["path"].as_str().unwrap(), None, None)
             .await
             .unwrap();
-        assert_eq!(v["source"], json!("workspace"));
-        assert_eq!(v["content"], json!("workspace ci\n"));
+        assert_eq!(read["content"], json!("workspace ci\n"));
     }
 
     #[tokio::test]
@@ -568,14 +579,101 @@ mod tests {
             skills.path().join("linked-file").join(SKILL_FILE),
         )
         .unwrap();
-        let v = tools(dir.path(), Some(skills.path().to_path_buf()))
-            .skill("linked-file")
-            .await
-            .unwrap();
-        assert!(v["content"]
+        let t = tools(dir.path(), Some(skills.path().to_path_buf()));
+        let v = t.skill("linked-file").await.unwrap();
+        let path = v["path"].as_str().unwrap();
+        let read = t.read(path, None, None).await.unwrap();
+        assert!(read["content"]
             .as_str()
             .unwrap()
             .contains("Symlinked SKILL.md"));
+
+        let err = t
+            .write(json!({ "path": path, "text": "overwrite" }))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("symlink") || err.to_string().contains("read-only"));
+    }
+
+    #[tokio::test]
+    async fn symlinked_skill_dir_is_readable_and_read_only() {
+        let ws = tempdir().unwrap();
+        let skills = tempdir().unwrap();
+        let external = tempdir().unwrap();
+        std::fs::write(external.path().join(SKILL_FILE), "External skill body.\n").unwrap();
+        std::fs::create_dir_all(external.path().join("references")).unwrap();
+        std::fs::write(
+            external.path().join("references").join("guide.md"),
+            "companion marker\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(external.path(), skills.path().join("linked")).unwrap();
+
+        let ws_skills = ws.path().join(".lofi").join("skills");
+        std::fs::create_dir_all(&ws_skills).unwrap();
+        std::os::unix::fs::symlink(external.path(), ws_skills.join("ws-linked")).unwrap();
+
+        let t = tools(ws.path(), Some(skills.path().to_path_buf()));
+
+        // Global symlinked skill: read SKILL.md, companion file, ls, find, grep.
+        let v = t.skill("linked").await.unwrap();
+        let skill_path = v["path"].as_str().unwrap();
+        let skill_dir = v["dir"].as_str().unwrap();
+
+        let read = t.read(skill_path, None, None).await.unwrap();
+        assert_eq!(read["content"], json!("External skill body.\n"));
+
+        let companion = t
+            .read(&format!("{skill_dir}/references/guide.md"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(companion["content"], json!("companion marker\n"));
+
+        let listed = t.ls(skill_dir).await.unwrap();
+        assert_eq!(listed["entries"], json!(["SKILL.md", "references"]));
+
+        let found = t.find("*.md", Some(skill_dir), true).await.unwrap();
+        assert_eq!(found["matches"], json!(["SKILL.md", "references/guide.md"]));
+
+        let grepped = t
+            .grep(json!("companion marker"), Some(skill_dir))
+            .await
+            .unwrap();
+        assert_eq!(grepped["matches"].as_array().unwrap().len(), 1);
+
+        // Writes under a symlinked skill target stay read-only without prompting.
+        let write_err = t
+            .write(json!({ "path": format!("{skill_dir}/new.md"), "text": "nope" }))
+            .await
+            .unwrap_err();
+        assert!(
+            write_err.to_string().contains("read-only"),
+            "unexpected error: {write_err}"
+        );
+
+        // Path traversal with `..` out of a skill dir is still rejected.
+        let escape = format!("{skill_dir}/../../etc/passwd");
+        assert!(t.read(&escape, None, None).await.is_err());
+
+        // Workspace symlinked skill pointing outside the workspace is readable and read-only.
+        let ws_v = t.skill("ws-linked").await.unwrap();
+        let ws_path = ws_v["path"].as_str().unwrap();
+        let ws_dir = ws_v["dir"].as_str().unwrap();
+        let ws_read = t.read(ws_path, None, None).await.unwrap();
+        assert_eq!(ws_read["content"], json!("External skill body.\n"));
+        let ws_rel = t
+            .read(".lofi/skills/ws-linked/SKILL.md", None, None)
+            .await
+            .unwrap();
+        assert_eq!(ws_rel["content"], json!("External skill body.\n"));
+        let ws_write_err = t
+            .write(json!({ "path": format!("{ws_dir}/new.md"), "text": "nope" }))
+            .await
+            .unwrap_err();
+        assert!(
+            ws_write_err.to_string().contains("read-only"),
+            "unexpected error: {ws_write_err}"
+        );
     }
 
     #[tokio::test]

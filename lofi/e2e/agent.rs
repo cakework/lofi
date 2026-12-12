@@ -135,7 +135,9 @@ fn system_prompt_includes_the_skills_index_without_loading_skill_bodies() {
     let request: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
     let system = request["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("<skills>"));
-    assert!(system.contains("Load a skill with `lofi.skill(name)` before following it."));
+    assert!(system.contains(
+        "Resolve a skill path with `lofi.skill(name)` and read it with `lofi.read` before following it."
+    ));
     assert!(system.contains("<name>system-prompt-skill</name>"));
     assert!(
         system.contains("<description>system prompt skill description marker</description>"),

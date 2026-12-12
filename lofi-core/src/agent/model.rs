@@ -55,7 +55,7 @@ fn skills_section(config_dir: Option<&std::path::Path>, root: &std::path::Path) 
         return None;
     }
     let mut out = String::from(
-        "<skills>\n  <instruction>\n    Descriptions are abbreviated; search with `lofi.skills(term)` when no listed skill matches the request.\n    Load a skill with `lofi.skill(name)` before following it.\n  </instruction>\n",
+        "<skills>\n  <instruction>\n    Descriptions are abbreviated; search with `lofi.skills(term)` when no listed skill matches the request.\n    Resolve a skill path with `lofi.skill(name)` and read it with `lofi.read` before following it.\n  </instruction>\n",
     );
     for s in summaries {
         out.push_str("  <skill>\n    <name>");

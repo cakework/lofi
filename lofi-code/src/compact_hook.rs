@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lofi_types::{clip, CompactBlock, CompactionHook, NativeToolRecord, SummarySection};
 
@@ -43,12 +43,13 @@ fn loaded_skills(blocks: &[CompactBlock]) -> Vec<String> {
 }
 
 fn skill_blurb(result: &str) -> String {
-    let parsed = serde_json::from_str::<serde_json::Value>(result).ok();
-    let content = parsed
-        .as_ref()
-        .and_then(|v| v.get("content").and_then(|c| c.as_str()))
-        .unwrap_or(result);
-    let desc = crate::skill_metadata::description(content).unwrap_or_default();
+    let Some(parsed) = serde_json::from_str::<serde_json::Value>(result).ok() else {
+        return String::new();
+    };
+    let Some(path) = parsed.get("path").and_then(|p| p.as_str()) else {
+        return String::new();
+    };
+    let desc = crate::tools::skills::read_skill_description(Path::new(path)).unwrap_or_default();
     clip(&desc, 80)
 }
 
@@ -349,7 +350,11 @@ mod tests {
     use super::*;
     use lofi_types::NativeToolRecord;
 
-    fn skill_rec(name: &str, content: &str) -> NativeToolRecord {
+    fn skill_rec(root: &Path, name: &str, content: &str) -> NativeToolRecord {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SKILL.md");
+        std::fs::write(&path, content).unwrap();
         NativeToolRecord {
             parent: "t1".into(),
             call_id: 1,
@@ -358,7 +363,9 @@ mod tests {
             result: serde_json::json!({
                 "ok": true,
                 "name": name,
-                "content": content,
+                "source": "global",
+                "path": path,
+                "dir": dir,
             })
             .to_string(),
             is_error: false,
@@ -382,11 +389,12 @@ mod tests {
 
     #[test]
     fn sections_list_loaded_skills_with_frontmatter_description() {
+        let (dir, hook) = hook();
         let blocks = [call(vec![skill_rec(
+            dir.path(),
             "code-commit",
             "---\nname: code-commit\ndescription: Write a commit message\n---\n\n# Commit\n",
         )])];
-        let (_dir, hook) = hook();
         let sections = hook.sections(&blocks);
         let skills = sections.iter().find(|s| s.title == "Skills").unwrap();
         assert_eq!(skills.items, vec!["code-commit — Write a commit message"]);
@@ -395,11 +403,12 @@ mod tests {
 
     #[test]
     fn sections_skill_blurb_falls_back_to_first_prose_line() {
+        let (dir, hook) = hook();
         let blocks = [call(vec![skill_rec(
+            dir.path(),
             "outline",
             "# Outline\n\nStructural search over a file.\n",
         )])];
-        let (_dir, hook) = hook();
         let sections = hook.sections(&blocks);
         let skills = sections.iter().find(|s| s.title == "Skills").unwrap();
         assert_eq!(
@@ -410,23 +419,48 @@ mod tests {
 
     #[test]
     fn sections_skip_failed_and_duplicate_skills() {
-        let mut failed = skill_rec("missing", "");
+        let (dir, hook) = hook();
+        let mut failed = skill_rec(dir.path(), "missing", "");
         failed.is_error = true;
         let blocks = [call(vec![
             skill_rec(
+                dir.path(),
                 "code-commit",
                 "---\ndescription: Write a commit message\n---\n",
             ),
             skill_rec(
+                dir.path(),
                 "code-commit",
                 "---\ndescription: Write a commit message\n---\n",
             ),
             failed,
         ])];
-        let (_dir, hook) = hook();
         let sections = hook.sections(&blocks);
         let skills = sections.iter().find(|s| s.title == "Skills").unwrap();
         assert_eq!(skills.items.len(), 1);
+    }
+
+    #[test]
+    fn sections_skill_without_readable_file_lists_name_only() {
+        let (dir, hook) = hook();
+        let rec = NativeToolRecord {
+            parent: "t1".into(),
+            call_id: 1,
+            name: "skill".into(),
+            args: "vanished".into(),
+            result: serde_json::json!({
+                "ok": true,
+                "name": "vanished",
+                "source": "global",
+                "path": dir.path().join("vanished/SKILL.md"),
+                "dir": dir.path().join("vanished"),
+            })
+            .to_string(),
+            is_error: false,
+        };
+        let sections = hook.sections(&[call(vec![rec])]);
+        let skills = sections.iter().find(|s| s.title == "Skills").unwrap();
+        assert_eq!(skills.items, vec!["vanished"]);
     }
 
     #[test]

@@ -30,12 +30,10 @@ mod write;
 pub use bash_env::BashEnv;
 pub(crate) use bash_util::wait_for_cancel;
 pub use bash_util::{read_capped, PgrpKillGuard};
-#[cfg(test)]
-use fs::canonicalize_up;
 use fs::{
-    atomic_write, create_dir_with_mode, find_walk, grant_candidate, is_outside_error,
-    parse_grep_args, reject_non_regular, reject_symlink_leaf, resolve_for_read, set_file_mode,
-    walk_files_capped, WalkCeilings, WalkLimit, OUTSIDE_ROOT_ERROR,
+    atomic_write, canonicalize_up, create_dir_with_mode, find_walk, grant_candidate,
+    is_outside_error, parse_grep_args, reject_non_regular, reject_symlink_leaf, resolve_for_read,
+    set_file_mode, walk_files_capped, WalkCeilings, WalkLimit, OUTSIDE_ROOT_ERROR,
 };
 pub use jobs::{
     JobAttributes, JobColor, JobInfo, JobNotice, JobRegistry, JobScreen, JobScreenLine, JobSpan,
@@ -413,16 +411,72 @@ impl BuiltinTools {
             .unwrap_or_else(|_| self.session.tmp_dir.clone())
     }
 
+    /// Resolves a read path that lies lexically under a skill root (global
+    /// `skills_dir` or workspace `.lofi/skills`) when a symlink inside that
+    /// tree points outside the allowed roots (for example into the Nix store).
+    /// Rejects any `..` traversal.
+    fn resolve_skill_symlink(&self, p: &str) -> Option<(PathBuf, PathBuf)> {
+        if p.is_empty() {
+            return None;
+        }
+        let raw = Path::new(p);
+        let mut normalized = if raw.is_absolute() {
+            PathBuf::new()
+        } else {
+            self.session.root.clone()
+        };
+        for component in raw.components() {
+            match component {
+                std::path::Component::ParentDir => return None,
+                std::path::Component::CurDir => {}
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+
+        let ws_skills = self.session.root.join(".lofi").join("skills");
+        let mut skill_roots = vec![ws_skills];
+        if let Some(sd) = &self.session.skills_dir {
+            skill_roots.push(sd.clone());
+            if let Ok(canon) = sd.canonicalize() {
+                if canon != *sd {
+                    skill_roots.push(canon);
+                }
+            }
+        }
+
+        let under_skill_root = skill_roots
+            .iter()
+            .any(|root| normalized != *root && normalized.starts_with(root));
+        if !under_skill_root {
+            return None;
+        }
+
+        let resolved = if normalized.exists() {
+            normalized.canonicalize().ok()?
+        } else {
+            canonicalize_up(&normalized)?
+        };
+        let strip_root = if resolved.is_dir() {
+            resolved.clone()
+        } else {
+            resolved.parent().unwrap_or(&resolved).to_path_buf()
+        };
+        Some((resolved, strip_root))
+    }
+
     /// Resolves a read-only tool path against the workspace root, the
     /// registered read roots, and every granted directory. Returns the
     /// resolved path and the root that contains it, which
     /// `ls`/`find`/`grep` strip from results.
     pub(super) async fn resolve_read(&self, p: &str) -> Result<(PathBuf, PathBuf)> {
-        let mut roots =
-            Vec::with_capacity(1 + self.session.read_roots.len() + self.session.grants.len());
-        roots.push(self.session.root.clone());
-        roots.extend(self.read_roots_with_grants());
-        self.resolve_with_approval(p, roots, lofi_types::Access::Read)
+        let extra = self.read_roots_with_grants();
+        if let Ok(resolved) = resolve_for_read(&self.session.root, &extra, p) {
+            return Ok(resolved);
+        }
+        if let Some(resolved) = self.resolve_skill_symlink(p) {
+            return Ok(resolved);
+        }
+        self.resolve_with_approval(p, extra, lofi_types::Access::Read)
             .await
     }
 
@@ -439,8 +493,9 @@ impl BuiltinTools {
         if let Ok((resolved, _)) = resolve_for_read(&self.session.root, &self.write_roots(), p) {
             return Ok(resolved);
         }
-        // A read-only builtin root (the skill directories) cannot be
-        // widened: no grant names it, so a prompt has nothing to widen.
+        // A read-only builtin root (the skill directories, including symlinked
+        // skill targets) cannot be widened: no grant names it, so a prompt has
+        // nothing to widen.
         let tmp = self.tmp_root();
         let builtin: Vec<PathBuf> = self
             .session
@@ -449,7 +504,9 @@ impl BuiltinTools {
             .filter(|r| **r != tmp && self.session.memory.as_ref().is_none_or(|m| *r != &m.path))
             .cloned()
             .collect();
-        if resolve_for_read(&self.session.root, &builtin, p).is_ok() {
+        if resolve_for_read(&self.session.root, &builtin, p).is_ok()
+            || self.resolve_skill_symlink(p).is_some()
+        {
             return Err(Error::Tool(format!("path is read-only: {p}")));
         }
         self.resolve_with_approval(p, self.write_roots(), lofi_types::Access::Write)

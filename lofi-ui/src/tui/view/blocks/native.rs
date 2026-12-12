@@ -346,8 +346,13 @@ pub(super) fn native_body(nt: &NativeTool) -> NativeBody {
         }
         "skill" => {
             let name = s("name");
+            let path = s("path");
             NativeBody {
-                lines: split_lines(s("content")),
+                lines: if path.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![path.to_string()]
+                },
                 numbered: false,
                 start_line: 1,
                 is_diff: false,
@@ -632,10 +637,10 @@ pub(super) fn native_body(nt: &NativeTool) -> NativeBody {
 }
 
 /// Notice for a preview that streams an encoded field. The body is not
-/// parsed, so the docs/skill name comes from the args: a scan for the field
+/// parsed, so the docs name comes from the args: a scan for the field
 /// would also match that text inside the encoded content.
 fn encoded_notice(name: &str, native: &NativeTool) -> Option<String> {
-    matches!(name, "docs" | "skill")
+    (name == "docs")
         .then(|| native.args.trim())
         .filter(|args| !args.is_empty())
         .map(|args| format!("({args})"))
@@ -648,7 +653,7 @@ pub(in crate::tui) fn cache_native_preview(native: &mut NativeTool) {
     let header_suffix = native_header_suffix(&native.name, Some(raw));
     let encoded_field = match native.name.as_str() {
         "bash" => Some("output"),
-        "write" | "docs" | "skill" => Some("content"),
+        "write" | "docs" => Some("content"),
         _ => None,
     };
     let encoded = encoded_field.and_then(|field| json_string_field(raw, field));

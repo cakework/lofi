@@ -822,20 +822,22 @@ is the skill directory's absolute filesystem path (a read root).
 
 ## lofi.skill(name)
 
-Read a single skill's `SKILL.md`.
+Resolve a skill's `SKILL.md` path and directory.
 
 **Parameters:**
 - `name` (string, required) — the skill name (may contain `/` as namespace
   separator, e.g. `git-workflow/rebase`).
 
-**Returns:** `{ ok, name, source, file, path, content }`. When both sources
+**Returns:** `{ ok, name, source, path, dir }`. `path` is the absolute path to
+`SKILL.md`, and `dir` is the skill directory's absolute path. When both sources
 define the same name, the workspace version wins.
 
-Skills are directories containing a `SKILL.md` file. They may carry companion
-files alongside `SKILL.md`. Use `lofi.skills()` to discover, then
-`lofi.skill(name)` to read. To access companion files, pass the absolute
-`path` to the regular file tools (e.g. `lofi.read(path + "/examples/foo.md")`,
-`lofi.grep("pattern", path)`).
+Skills are directories containing a `SKILL.md` file and optional companion
+files. Use `lofi.skills()` to discover and `lofi.skill(name)` to resolve paths,
+then read `path` or companion files under `dir` with the regular file tools
+(e.g. `lofi.read(s.path)`, `lofi.read(s.dir + "/examples/foo.md")`,
+`lofi.grep("pattern", s.dir)`). Symlinked skill directories and files are
+readable without a grant prompt and remain read-only.
 
 ## lofi.docs(name?)
 

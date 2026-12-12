@@ -317,8 +317,32 @@ fn subagent_body_renders_the_outcome_error_and_status() {
 
 #[test]
 fn cached_preview_keeps_the_encoded_field_notice() {
-    let raw =
-        serde_json::json!({"ok": true, "name": "lofi-skills", "content": "# Skills"}).to_string();
+    let raw = serde_json::json!({"ok": true, "name": "lofi.read", "content": "# Read"}).to_string();
+    let mut tool = NativeTool {
+        id: 1,
+        name: "docs".to_string(),
+        args: "lofi.read".to_string(),
+        result: Some(raw),
+        preview: None,
+        is_error: false,
+        done: true,
+    };
+    crate::tui::view::blocks::native::cache_native_preview(&mut tool);
+    let preview = tool.preview.expect("preview cached");
+    assert_eq!(preview.lines, vec!["# Read"]);
+    assert_eq!(preview.notice.as_deref(), Some("(lofi.read)"));
+}
+
+#[test]
+fn cached_preview_shows_skill_path_and_name_notice() {
+    let raw = serde_json::json!({
+        "ok": true,
+        "name": "lofi-skills",
+        "source": "global",
+        "path": "/skills/lofi-skills/SKILL.md",
+        "dir": "/skills/lofi-skills",
+    })
+    .to_string();
     let mut tool = NativeTool {
         id: 1,
         name: "skill".to_string(),
@@ -330,7 +354,7 @@ fn cached_preview_keeps_the_encoded_field_notice() {
     };
     crate::tui::view::blocks::native::cache_native_preview(&mut tool);
     let preview = tool.preview.expect("preview cached");
-    assert_eq!(preview.lines, vec!["# Skills"]);
+    assert_eq!(preview.lines, vec!["/skills/lofi-skills/SKILL.md"]);
     assert_eq!(preview.notice.as_deref(), Some("(lofi-skills)"));
 }
 
@@ -432,7 +456,13 @@ fn every_tool_renders_a_body_without_raw_json() {
         ),
         (
             "skill",
-            serde_json::json!({"ok": true, "name": "lofi-skills", "content": "# Skills"}),
+            serde_json::json!({
+                "ok": true,
+                "name": "lofi-skills",
+                "source": "global",
+                "path": "/skills/lofi-skills/SKILL.md",
+                "dir": "/skills/lofi-skills"
+            }),
         ),
         (
             "docs",

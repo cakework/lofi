@@ -25,6 +25,7 @@ const grepOptions = await lofi.grep({ regex: "beta", ic: true, ctx: 1, filtered:
 const bash = await lofi.bash({ cmd: "printf native-bash-marker" });
 const skills = await lofi.skills("fixture");
 const skill = await lofi.skill("fixture-skill");
+const skillDoc = await lofi.read(skill.path);
 const docs = await lofi.docs();
 const doc = await lofi.docs("lofi.read");
 const search = await lofi.docsSearch("background job");
@@ -41,7 +42,8 @@ return {
   grepOptions: grepOptions.matches,
   bash: bash.output,
   skills: skills.skills,
-  skill: skill.content,
+  skill: skillDoc.content,
+  skillDir: skill.dir,
   docs: docs.entries.length,
   doc: doc.name,
   search: search.results[0].name,
