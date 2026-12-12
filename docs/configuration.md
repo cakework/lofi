@@ -667,7 +667,7 @@ Enabling `[auto_mode]` in `policy.toml` sends commands that would normally promp
 [auto_mode]
 enable = true
 model = "openai/gpt-4o-mini"
-# decision_model = "plexus/clef-flash"
+# decision_model = "example/small-model"
 # max_tokens = 1024
 # timeout_ms = 30000
 # approval_timeout_ms = 120000
@@ -696,7 +696,7 @@ model = "openai/gpt-4o-mini"
 
 #### Scope and risk rules
 
-Under the evaluation rubric, local reads (even outside the workspace), public network reads (`GET`, `HEAD`, and GraphQL queries), and read-only `ssh` calls qualify as `low`. Testing whether a secret environment variable is set also stays `low`, provided the command never prints, compares, or traces its value. File deletes and overwrites qualify as `low` only when every resolved target stays inside a temporary directory, which excludes cache directories. If a symlink or redirect leaves the temporary directories, Lofi reverts the command to the approval prompt. Downloads saved to plain data files in the workspace or temporary directories stay `low` as well. By contrast, privilege escalation, writes elsewhere outside the workspace, uploads, and reading credential files always prompt.
+Under the evaluation rubric, local reads (even outside the workspace), read-only network calls (`GET`, `HEAD`, GraphQL queries, and read-only `POST` endpoints such as search, including requests authenticated over HTTPS to the credential's own service), and read-only `ssh` calls qualify as `low`. Testing whether a secret environment variable is set also stays `low`, provided the command never prints, compares, or traces its value. File deletes and overwrites qualify as `low` only when every resolved target stays inside a temporary directory, which excludes cache directories. If a symlink or redirect leaves the temporary directories, Lofi reverts the command to the approval prompt. Writes to temporary directories and downloads saved to plain data files in the workspace or temporary directories stay `low` as well. By contrast, privilege escalation, writes elsewhere outside the workspace, uploads, and reading credential files always prompt.
 
 #### Trusted and untrusted context
 
