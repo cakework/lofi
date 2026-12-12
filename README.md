@@ -4,30 +4,44 @@ Lofi is a minimal coding-agent harness written in Rust for interactive terminal 
 
 ## Build and platform support
 
-Lofi targets Unix-like systems that provide POSIX shell and process-group semantics. Linux is the primary tested platform, while macOS and other Unix targets receive best-effort support, and Windows is not supported. To build Lofi from source, compile the release binary with Cargo and start it inside the workspace directory that you want to edit:
+Lofi targets Unix-like systems that provide POSIX shell and process-group semantics. Linux is the primary tested platform, macOS and other Unix targets receive best-effort support, and Lofi does not support Windows.
+
+Enter the Nix development shell from `flake.nix` for Rust, `rustfmt`, `clippy`, a C compiler, and `just`:
+
+```sh
+nix develop
+```
+
+Build the release binary with Cargo and start it inside your workspace directory:
 
 ```sh
 cargo build --release
 target/release/lofi
 ```
 
+Install the binary into your Cargo bin directory:
+
+```sh
+cargo install --path lofi
+```
+
 ## Test suite
 
-To format the workspace, run Clippy lints, and execute all unit and end-to-end tests together, run `just`:
+Run `just check` to run `cargo fmt --all --check`, Clippy with warnings denied, and all unit and end-to-end tests:
 
 ```sh
 just check
 ```
 
-If you only want to run the process-level suite, run `just e2e` instead. That suite drives the compiled `lofi` binary against a local mock model server in both print mode and a pseudo-terminal (PTY, a virtual terminal device). Because all model traffic stays local, the tests do not need API keys or external network access. See [End-to-end testing](docs/e2e.md) for the test coverage map and [Development](docs/development.md) for workspace architecture notes.
+That recipe does not modify source files. To run only the process-level end-to-end suite, run `just e2e` instead. See [End-to-end testing](docs/e2e.md) for the test coverage map and [Development](docs/development.md) for workspace architecture notes.
 
 ## Command-line usage
 
-Running `lofi` with no flags or subcommand opens the interactive terminal user interface (TUI, a full-screen terminal view) rooted at the current working directory. To run a single non-interactive turn instead, pass `-p` or `--print` to stream the assistant response to stdout and exit. In both modes, command-line flags let you override the model, backend, environment variables, and session behavior for that run.
+Running `lofi` with no flags or subcommand opens the interactive TUI rooted at the current working directory. To run a single non-interactive turn instead, pass `-p` or `--print` to stream the assistant response to stdout and exit. In both modes, command-line flags override the model, backend, environment variables, and session behavior for that run.
 
 ### CLI flags
 
-You can combine the flags below with interactive sessions or `--print` runs. Flags that only apply to print mode fail immediately at startup if `--print` is missing. To pass multiple environment variables into configuration resolution and `lofi.bash` child processes, repeat `-e` or `--env`.
+You can combine the flags below with interactive sessions or `--print` runs. Flags that apply only to print mode fail at startup if `--print` is missing. To pass multiple environment variables into configuration resolution and `lofi.bash` child processes, repeat `-e` or `--env`.
 
 | Flag | Description |
 | --- | --- |
@@ -40,13 +54,13 @@ You can combine the flags below with interactive sessions or `--print` runs. Fla
 | `--no-session` | Do not write a session transcript. |
 | `--session` | With `--print`, save a transcript so a later run can resume it. |
 | `--summary <FILE>` | With `--print`, write one JSON summary record of the run to `<FILE>`. |
-| `--approval <MODE>` | With `--print`, set the bash approval mode to `ask`, `ask-auto`, `allow-all`, or `deny`, overriding `[bash] approval`. |
+| `--approval <MODE>` | With `--print`, set the bash approval mode to `ask`, `ask-auto`, `allow-all`, or `deny`. This flag overrides `[bash] approval`. |
 | `--output-format <FORMAT>` | With `--print`, write stdout as `text` (the default, assistant text only) or `jsonl` (one JSON event per line). |
 | `--session-dir <DIR>` | With `--print`, keep the session store under `<DIR>` instead of the state directory. This flag does not save a transcript by itself. |
 
 ### Subcommands
 
-Subcommands inspect configured models, manage saved transcripts, query embedded API documentation, test shell policy rules, or serve the internal MCP bridge. Each informational subcommand writes to stdout and exits without starting a model turn. To view all flags for a specific subcommand, run `lofi <subcommand> --help`.
+Subcommands inspect configured models, manage saved transcripts, query embedded API documentation, test shell policy rules, or serve the internal MCP bridge. Each informational subcommand writes to stdout and exits without starting a model turn. To view all flags for a subcommand, run `lofi <subcommand> --help`.
 
 | Command | Description |
 | --- | --- |
@@ -61,20 +75,20 @@ Subcommands inspect configured models, manage saved transcripts, query embedded 
 
 ### Print-mode sessions
 
-By default, `--print` runs in memory and writes no session transcript to disk. To keep a transcript, pass `--session` to start one, `--continue` to resume the latest workspace one, or `--resume <ID>` to resume by prefix. Combining `--no-session` with any of those three flags fails at startup so print mode never ignores an explicit session flag.
+By default, `--print` runs in memory and writes no session transcript to disk. To save a new transcript, pass `--session`. To resume one, pass `--continue` for the latest workspace transcript or `--resume <ID>` by prefix. If no workspace transcript exists, `--print --continue` starts a fresh session. Combining `--no-session` with any of those three flags fails at startup so print mode never ignores an explicit session flag.
 
-When a print run uses a session, Lofi writes `session: <ID>` to stderr before the first round so callers can capture the identifier. After each round finishes, Lofi checkpoints token usage and cost to that transcript. If a run is interrupted mid-turn, resuming the session later keeps both the unfinished conversation history and the spend already recorded:
+When a print run uses a session, Lofi writes `session: <ID>` to stderr before the first round so callers can capture the identifier. After each round finishes, Lofi checkpoints token usage and cost to that transcript. If a run stops mid-turn, resuming the session later keeps both the unfinished conversation history and the spend already recorded:
 
 ```sh
 lofi --print "Fix the failing test" --session
 lofi --print "Now add a regression test" --resume 3f9a2c
 ```
 
-By default, transcripts go under `$HOME/.local/state/lofi`, which a run in a container loses. To keep them in a different directory, pass `--session-dir <DIR>` together with `--session`, `--continue`, or `--resume`. Then `--continue` and `--resume` look for sessions only under `<DIR>`. If `<DIR>` does not exist, Lofi creates it. Lofi sets `<DIR>` to mode 0700, so use a directory that holds only transcripts.
+By default, Lofi resolves the transcript directory from `$LOFI_STATE_HOME/lofi/sessions`, then `$XDG_STATE_HOME/lofi/sessions`, and finally `~/.local/state/lofi/sessions`. Because container runs lose local state directories, pass `--session-dir <DIR>` with `--session`, `--continue`, or `--resume` to store transcripts elsewhere. Under `--session-dir`, `--continue` and `--resume` look for sessions only in `<DIR>`. If `<DIR>` does not exist, Lofi creates it with mode `0700`. Point it at a directory that holds only transcripts.
 
 ### Run summary
 
-Passing `--summary <FILE>` alongside `--print` writes one JSON summary object to `<FILE>` when the run ends, while leaving the assistant stream on stdout unchanged. Lofi writes this record even if setup fails before the first model round, which lets batch runners account for every invocation. However, if `SIGINT` or `SIGTERM` terminates the process, Lofi exits by that signal without writing a summary record. If a signal kills the run, do not read `<FILE>`, because it can be missing, truncated, or left over from a previous run.
+Passing `--summary <FILE>` with `--print` writes one JSON summary object to `<FILE>` when the run ends and leaves stdout unchanged. Lofi writes this record even if setup fails before the first model round, so batch runners can account for every invocation. In contrast, if `SIGINT` or `SIGTERM` terminates the process, Lofi exits by that signal without writing a summary record. If a signal kills the run, do not read `<FILE>`. The file can be missing, truncated, or left over from a previous run.
 
 ```sh
 lofi --print "Fix the failing test" --summary /tmp/run.json
@@ -83,23 +97,23 @@ lofi --print "Fix the failing test" --summary /tmp/run.json
 | Field | Description |
 | --- | --- |
 | `ok` | `true` when `status` is `completed`, and `false` otherwise. |
-| `status` | Run outcome: `completed`, `failed`, or `incomplete`. |
-| `session` | Session identifier written or resumed by the run, or `null` when no transcript was saved. |
-| `model` | Object with `provider`, `id`, `selected`, `thinking`, and `service_tier`. |
+| `status` | Run outcome: `completed`, `failed`, `cancelled`, or `incomplete`. |
+| `session` | Session identifier written or resumed by the run, or `null` when the run saves no transcript. |
+| `model` | Object with `provider`, `id`, `selected`, `thinking`, and `service_tier`, or `null` if setup fails early. |
 | `rounds` | Number of model rounds executed in the turn. |
 | `tool_calls` | Number of `exec` tool calls executed in the turn. |
 | `retries` | Number of transport retries performed during the turn. |
 | `usage` | Accumulated `input_tokens`, `output_tokens`, `cache_read_tokens`, and `cache_write_tokens` across rounds. |
 | `cost` | Accumulated USD cost for the parent turn. Add `subagents.cost` for total run spend. |
 | `subagents` | Subagent token totals plus `cost` in USD. |
-| `refused_commands` | Number of `bash` calls the shell policy held back, including ones inside subagents. |
-| `stop_reason` | Final provider stop reason when one was reported. |
+| `refused_commands` | Number of `bash` calls that the shell policy refused, together with calls inside subagents. |
+| `stop_reason` | Final provider stop reason when the provider reports one. |
 | `duration_ms` | Wall-clock run duration in milliseconds from process start to exit. |
 | `error` | Error message when the run failed, or `null` on completion. |
 
 ### Event stream
 
-Passing `--output-format jsonl` alongside `--print` writes the run to stdout as JSON Lines (one JSON object per line). Stdout then holds the events and nothing else. Warnings, errors, tool markers, the session identifier, and the count of refused commands still go to stderr. Each object has a `type` field:
+Passing `--output-format jsonl` with `--print` writes JSONL events to stdout and nothing else. Warnings, errors, tool markers, the session identifier, and the count of refused commands still go to stderr. Each line is a JSON object with a `type` field:
 
 | Type | Fields |
 | --- | --- |
@@ -116,7 +130,9 @@ Passing `--output-format jsonl` alongside `--print` writes the run to stdout as 
 | `retry` | `attempt`, `max_attempts`, `delay_ms`, and `error` of a transport retry. |
 | `error`, `notice` | `message`. |
 
-The `model` and `usage` objects have the same shape as in the run summary. A `cost` is in USD. If the shell policy refuses a `bash` command of a tool call, that call ends with `status` set to `refused`. The script can return the refusal as a normal value, so `refused` does not depend on the call result. A refusal inside a subagent does not mark the parent call, so `refused_commands` can exceed the number of `refused` calls. A call that is refused and also fails reports `refused`, and its failure shows only in `result`. A `[[steer]]` rule is not a policy refusal, so it leaves the call `ok`, with the reason in its result as `"status":"blocked"`. If the run fails, the last line is an `error` object. For example:
+The `model` and `usage` objects match the run summary shape, and every `cost` value is in USD. If the shell policy refuses a `bash` command inside a tool call, `tool_end` reports `status` as `refused`. That status does not depend on the script return value. If a refused call also fails, `tool_end` still reports `refused`, and the failure appears only in `result`. A refusal inside a subagent does not mark the parent call, so `refused_commands` can exceed the count of `refused` calls.
+
+In contrast, a `[[steer]]` rule is not a policy refusal. When a `[[steer]]` rule blocks a command, `lofi.bash` returns `ok: false`, and `exec` records that failure in `errors`. That entry flips `exec` to `ok: false` and `status: "failed"` and emits `tool_end` with `status: "error"`. Inside `result`, the blocked command still carries `"status":"blocked"`. If the run fails, the last line is an `error` object:
 
 ```sh
 lofi --print "Clean the build" --approval deny --output-format jsonl > run.jsonl
@@ -125,7 +141,7 @@ lofi --print "Clean the build" --approval deny --output-format jsonl > run.jsonl
 ```json
 {"id":"call_1","name":"exec","type":"tool_start"}
 {"code":"return await lofi.bash({ cmd: \"rm -rf build\" });","id":"call_1","label":"Remove the build directory","type":"tool_input"}
-{"elapsed_ms":38,"id":"call_1","result":"{\"ok\":true,\"status\":\"completed\",\"value\":{\"code\":null,\"command\":\"rm -rf build\",\"directory\":\"/work/app\",\"duration_ms\":0,\"ok\":false,\"output\":\"blocked by session policy: deny all commands\",\"signal\":null,\"status\":\"blocked\"}}","status":"refused","type":"tool_end"}
+{"elapsed_ms":38,"id":"call_1","result":"{\"ok\":false,\"status\":\"failed\",\"value\":{\"code\":null,\"command\":\"rm -rf build\",\"directory\":\"/work/app\",\"duration_ms\":0,\"ok\":false,\"output\":\"blocked by session policy: deny all commands\",\"signal\":null,\"status\":\"blocked\"},\"errors\":[{\"tool\":\"bash\",\"error\":\"blocked by session policy: deny all commands\"}]}","status":"refused","type":"tool_end"}
 {"cost":0.0123,"type":"round","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":1840,"output_tokens":96}}
 {"text":"The shell policy refused the command.","type":"text"}
 {"cost":0.0123,"duration_ms":5321,"model":{"id":"claude-sonnet-4-5","provider":"anthropic","selected":"claude-sonnet-4-5","service_tier":"auto","thinking":"medium"},"stop_reason":"end_turn","type":"turn_end","usage":{"cache_read_tokens":0,"cache_write_tokens":0,"input_tokens":1840,"output_tokens":96}}
@@ -133,46 +149,48 @@ lofi --print "Clean the build" --approval deny --output-format jsonl > run.jsonl
 
 ## Interactive TUI
 
-The TUI splits interaction between prompt editing in Input mode and transcript browsing in Navigate and Select modes. During a session, model-generated shell commands execute on the host through `sh -c`, because QuickJS isolation does not sandbox native child processes. By default, the shell policy asks for approval before running any model-generated command. Read [Shell policy](docs/configuration.md#shell-policy) before enabling a broader approval policy.
+The TUI splits interaction between prompt editing in Input mode and transcript browsing in Navigate and Select modes. During a session, model-generated shell commands run on the host through `sh -c`, because QuickJS isolation does not sandbox native child processes. By default, the shell policy asks for approval before running any model-generated command. Read [Shell policy](docs/configuration.md#shell-policy) before enabling a broader approval policy.
 
 ### Input keys and user shell commands
 
-Input mode focuses the prompt editor at the bottom of the terminal. Prefixing a line with `!` runs the command through `sh -c` in the workspace and attaches its output to later model context. If you want to run a shell command without sending its output to the model, prefix the line with `!!` instead. Both `!` and `!!` commands run without a wall-clock timeout, persist in the session transcript, and stop when you press `Ctrl+C`.
+Input mode focuses the prompt editor at the bottom of the terminal. The editor supports standard readline keys (`Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Y`, `Alt+B`, `Alt+F`, `Alt+D`, and `Alt+Backspace`). Prefixing a line with `!` runs the command through `sh -c` in the workspace and attaches its output to later model context. To run a shell command without sending its output to the model, prefix the line with `!!`. Both `!` and `!!` commands run without a wall-clock timeout, persist in the session transcript, and stop when you press `Ctrl+C`.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send the prompt, or queue it while a turn is running. |
+| `Enter` | Send the prompt, or queue it during an active turn. In the slash-command menu, accept the selected completion without running it (press `Enter` again to run). |
 | `Alt+Enter` / `Ctrl+J` | Insert a newline in the prompt. |
 | `Alt+Up` | Restore the latest queued prompt into the editor. |
 | `Up` / `Down` | Move between prompt lines, or recall input history at the top or bottom edge. |
 | `PageUp` / `PageDown` | Scroll the transcript by one page. |
-| `Tab` | Switch from Input mode to Navigate mode, or accept a slash-command completion. |
+| `Tab` / `Shift+Tab` | Switch from Input mode to Navigate mode. In the slash-command menu, cycle through candidates when multiple matches exist, or accept when one match remains. |
 | `Esc` | Cancel the active run, or clear the prompt when idle. |
 | `Ctrl+C` | Clear the prompt, cancel the active run, or quit on a second press when idle and empty. |
-| `Ctrl+D` | Delete the character under the cursor, or cancel or quit when the prompt is empty. |
+| `Ctrl+D` | Delete the character under the cursor, or quit when the prompt is empty (and cancel any active run on exit). |
 | `Ctrl+B` | Open the background work dialog when the prompt is empty. |
 
 ### Navigate and Select keys
 
-Pressing `Tab` in Input mode switches the TUI into Navigate mode so you can move a cursor across turns, tool calls, and thinking blocks. From Navigate mode, pressing `v` starts a visual highlight in Select mode, where `y` copies the selected range back into the prompt editor. To leave Navigate or Select mode at any time, press `i` or `Tab` to return to Input mode.
+Press `Tab` in Input mode to enter Navigate mode, then press `v` to enter Select mode:
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` or `Up` / `Down` | Scroll or move by line in the transcript or focused detail view. |
 | `h` / `l` or `Left` / `Right` | Move left or right by column. |
 | `0` / `^` / `$` | Jump to line start, first non-blank character, or line end. |
-| `w` / `b` / `e` | Move forward or backward by word. |
+| `w` / `b` / `e` and `W` / `B` / `E` | Move forward or backward by word or WORD. |
 | `g` / `G` | Jump to the top or bottom of the transcript. |
 | `[` / `]` | Jump to the previous or next turn. |
 | `PageUp` / `PageDown` | Move the cursor by one page. |
-| `Enter` / `Space` | Open or focus a tool or thinking detail block, or leave a focused detail in Select mode. |
+| `Enter` / `Space` | Open or focus an expandable detail block (`Exec`, `ExecResult`, `NativeTool`, or `UserShell`). Thinking blocks stay inline. On other lines in Navigate or Select mode, `Enter` copies to the clipboard. |
 | `v` | Start visual selection in Select mode. |
-| `y` | Copy the current line in Navigate mode, or copy the selection to Input in Select mode. |
-| `i` / `Tab` / `Esc` | Return from Navigate or Select mode to Input mode. |
+| `y` | Copy the current line (Navigate) or selection (Select) to the system clipboard over OSC 52. This returns to Input mode without inserting text. |
+| `i` | Return to Input mode from Navigate mode (no-op in Select mode). |
+| `Tab` / `Esc` | Collapse a focused detail first, return from Select mode to Navigate mode, and return from Navigate mode to Input mode. |
+| `Ctrl+C` | Jump straight from Navigate or Select mode to Input mode pinned to the latest output. |
 
 ### Slash commands
 
-Typing `/` at the start of an empty prompt opens the slash-command completion menu. From that menu, move through candidates with `Up` and `Down`, press `Tab` to accept one, and press `Enter` to run it.
+Typing `/` at the start of an empty prompt opens the slash-command completion menu. Move through candidates with `Up`, `Down`, `Tab`, or `Shift+Tab`. Press `Enter` to insert the selected command, then press `Enter` again to run it.
 
 | Command | Action |
 | --- | --- |
@@ -193,12 +211,14 @@ Typing `/` at the start of an empty prompt opens the slash-command completion me
 | `/theme` | Switch the color scheme (`auto`, `light`, or `dark`) for this session. |
 | `/job` or `/jobs` | Open the background dialog on shell jobs. |
 | `/subagent` or `/subagents` | Open the background dialog on subagents. |
-| `/timer` or `/timers` | Open the background dialog on pending wake-up timers, each row naming the run that owns it. `x` stops the selected timer and `X` stops all of them. |
+| `/timer` or `/timers` | Open the background dialog on pending wake-up timers, with each row naming the run that owns it. |
 | `/quit` or `/exit` | Exit Lofi. |
+
+Inside the background dialog (`/job`, `/subagent`, and `/timer`), `x` stops the selected item and `X` stops all items on the active tab. Both keys work across all three tabs and ask you to press `y` or `Y` first.
 
 ## Configuration and paths
 
-Lofi keeps user-edited configuration files separate from runtime state managed by the harness. At runtime, the configuration directory stays read-only, while subdirectories under the state directory are created on demand only when a session writes data. Read [Configuration](docs/configuration.md) for provider setup, Claude Code backends, context compaction, allowed paths, and shell policy rules.
+Lofi keeps user-edited configuration files separate from runtime state managed by the harness. At runtime, the configuration directory stays read-only, while Lofi creates subdirectories under the state directory on demand only when a session writes data. Read [Configuration](docs/configuration.md) for provider setup, Claude Code backends, context compaction, allowed paths, and shell policy rules.
 
 | Path or variable | Purpose |
 | --- | --- |
@@ -207,11 +227,11 @@ Lofi keeps user-edited configuration files separate from runtime state managed b
 | `$XDG_CONFIG_HOME/lofi/AGENTS.md` | Global agent instructions loaded alongside workspace `AGENTS.md` files. |
 | `$XDG_CONFIG_HOME/lofi/skills/` | Global skill directories loaded alongside workspace `.lofi/skills/` directories. |
 | `$XDG_STATE_HOME/lofi/` | Session transcripts, workspace memory, directory grants, and discovery cache (defaults to `~/.local/state/lofi/`). Override the base state root with `$LOFI_STATE_HOME` so Lofi uses `$LOFI_STATE_HOME/lofi/`. |
-| `LOFI__SECTION__KEY` | Per-invocation TOML configuration override, such as `LOFI__DEFAULT_MODEL=claude/opus`. |
+| `LOFI__KEY` or `LOFI__SECTION__KEY` | Per-invocation TOML configuration override, such as `LOFI__DEFAULT_MODEL=claude/opus` or `LOFI__BASH__APPROVAL=ask`. |
 
 ## Acknowledgments
 
-Lofi builds on ideas explored in three earlier coding-agent projects. In particular, its single-tool TypeScript sandbox, branching session transcripts, and terminal workflow grow directly out of those designs. Refer to their repositories for background context:
+Lofi builds on ideas explored in three earlier coding-agent projects. Its single-tool TypeScript sandbox, branching session transcripts, and terminal workflow grow directly out of those designs:
 
 - [pi](https://github.com/earendil-works/pi)
 - [pi-fabric](https://github.com/monotykamary/pi-fabric)

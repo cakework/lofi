@@ -1,16 +1,38 @@
 # Configuration
 
-By default, Lofi reads `config.toml` from `$XDG_CONFIG_HOME/lofi/` (`~/.config/lofi/config.toml`), and reads shell approval rules from `policy.toml` in the same directory. To point Lofi at custom file paths instead, set `$LOFI_CONFIG` or `$LOFI_POLICY` in the environment.
+Lofi reads model and runtime configuration from `$XDG_CONFIG_HOME/lofi/config.toml` (`~/.config/lofi/config.toml` by default) and shell rules from `policy.toml` in the same directory. To point Lofi at custom file paths, set `LOFI_CONFIG` or `LOFI_POLICY` in the environment. Unlike `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, which ignore empty strings, Lofi does not ignore an empty `LOFI_CONFIG`, `LOFI_POLICY`, or `LOFI_STATE_HOME` value.
 
-Runtime state such as session transcripts, model-discovery caches, workspace memory, and external directory grants lives separately under `$XDG_STATE_HOME/lofi/` (`~/.local/state/lofi/` by default). You can relocate that state root by setting `$LOFI_STATE_HOME`, which places state under `$LOFI_STATE_HOME/lofi/`. Lofi creates each state subdirectory lazily when a session first writes to it, while leaving the configuration directory untouched.
+## File locations and runtime state
+
+Runtime state lives under `$XDG_STATE_HOME/lofi/` (`~/.local/state/lofi/` by default) or under `$LOFI_STATE_HOME/lofi/` when `LOFI_STATE_HOME` is set. Lofi creates each state subdirectory on first write and leaves the configuration directory untouched. Workspace-scoped entries use a workspace key derived from the canonical workspace path:
+
+```text
+$XDG_STATE_HOME/lofi/
+├── discovery.json                                 Remote model discovery cache
+├── debug/<session-filename>                       TUI telemetry written when LOFI_DEBUG is set
+├── logs/<session-id>/auto-mode.jsonl              Decision-gate log for a session
+├── logs/<workspace-key>/auto-mode.jsonl           Decision-gate log for sessionless runs
+├── sessions/<workspace-key>/<millis>_<uuid>.jsonl Session transcript (JSON Lines)
+├── sessions/<workspace-key>/<session>.backend.json CLI backend resume checkpoint
+├── sessions/mailbox-<session>.jsonl               Subagent mailbox messages
+├── states/<workspace-key>/memory.md               Shared workspace memory notes
+├── states/<workspace-key>/state.json              Saved external directory grants
+└── tmp/<workspace-key>/<uuid>/                    Temporary directory exposed as lofi.tmpDir
+```
+
+### Instruction files and skills
+
+At session startup, Lofi loads global instructions from `<config-dir>/AGENTS.md` when that file exists. It then walks from the nearest enclosing project root down to the workspace root and appends every `AGENTS.md` file along that path.
+
+Reusable skills live in `<config-dir>/skills` as a global read-only root and in `<workspace>/.lofi/skills` as a workspace override. Each skill uses a directory containing a `SKILL.md` file, and workspace skills override global skills with the same name. File tools read both roots and any symlinked skill targets without prompting, and those targets stay read-only. Under `[auto_mode]`, shell reads targeting those skill paths receive pre-vetted read access.
 
 ## Quick start
 
-You can run Lofi against a direct HTTP model provider, an external CLI agent backend, or both at once. HTTP provider models run inside the native Lofi agent loop. CLI backend models delegate turn generation to an external CLI while Lofi supplies the `exec` tool, transcript, compaction, and policy. Models from both sources appear side by side in `lofi models` and in the `/model` picker.
+Lofi runs against direct HTTP model providers, external CLI agent backends, or both in one configuration. HTTP providers execute inside the native Lofi agent loop. CLI backends delegate turn generation to an external CLI while Lofi manages the `exec` tool, transcript, compaction, and shell policy.
 
-### Model provider
+When `config.toml` is absent on disk, Lofi loads a built-in configuration. That default sets `[agent].thinking_level = "medium"` and registers OpenAI Responses, Anthropic Messages, and Google Generative AI. Export `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` to activate those built-in providers. Creating `config.toml` replaces that built-in catalog. When `config.toml` is absent, `lofi models` skips loading `policy.toml`, whereas runtime sessions always load `policy.toml` if it exists.
 
-To configure an HTTP provider, declare a `[providers.<name>]` table and its models in `config.toml`, then export the API key variable in your shell. Unless you override `base_url`, Lofi derives the host and endpoint path from `api_type`:
+Declare an HTTP provider and a CLI backend in `config.toml`:
 
 ```toml
 default_model = "openai/gpt-4o"
@@ -21,16 +43,6 @@ env_name = "OPENAI_API_KEY"
 
 [providers.openai.models]
 gpt-4o = { name = "GPT-4o", supports_image = true, context_window = 128000 }
-```
-
-If `config.toml` does not exist on disk, Lofi falls back to built-in definitions for OpenAI Responses, Anthropic Messages, and Google Generative AI. Exporting `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` activates the corresponding built-in provider. Once you create a `config.toml` file, its `[providers]` entries replace that built-in catalog.
-
-### Claude Code
-
-To use Claude Code as a backend, install the `claude` CLI and sign in with `claude auth login`, then add a `[backends.<name>]` table to `config.toml`. At runtime, Claude Code uses its own stored login while Lofi manages the transcript, context compaction, MCP `exec` bridge, and `policy.toml` approval rules:
-
-```toml
-default_model = "claude/sonnet"
 
 [backends.claude]
 type = "claude-code"
@@ -38,85 +50,51 @@ model = "sonnet"
 models = ["sonnet", "opus", "haiku"]
 ```
 
-### Run Lofi
-
-Once a provider or backend is configured, list resolved models with `lofi models`, start the TUI with `lofi`, or run `--print`. On any invocation, `--model` selects a qualified model directly, and `--backend` selects a configured CLI backend by name:
+To use the Claude Code backend, install the `claude` CLI first. Next, sign in with `claude auth login`. List configured models, launch the TUI, or run a single prompt:
 
 ```sh
 lofi models
 lofi
 lofi --backend claude --print "Describe this project"
-lofi --model claude/sonnet --print "Describe this project"
+lofi --model openai/gpt-4o --print "Describe this project"
 ```
 
 ## Model selection
 
-Every model has a qualified name in the form `<provider-or-backend>/<model-id>`, such as `openai/gpt-4o` or `claude/sonnet`. To set a startup default across sessions, place `default_model` or `default_provider` at the top of `config.toml` before any `[table]` header:
+Every model uses a qualified identifier in the form `<provider-or-backend>/<model-id>`, such as `openai/gpt-4o` or `claude/sonnet`. Provider names and backend names share one namespace, so collisions between `[providers.<name>]` and `[backends.<name>]` fail configuration loading. Lofi also reserves the backend name `"native"`.
+
+To set a startup default, add `default_model` or `default_provider` before the first `[table]` header in `config.toml`:
 
 ```toml
 default_model = "claude/sonnet"
 ```
 
-| Key | Type | Description |
-| --- | --- | --- |
-| `default_model` | string | Qualified model selected at startup. Overrides `default_provider`. |
-| `default_provider` | string | Provider or backend whose first available model is selected at startup. |
-
-For a single run, `--model <name>/<id>` or `--backend <name>` overrides `config.toml` from the command line, and `/model` switches models live in the TUI. In both views, configured CLI backend models are always listed, whereas HTTP provider models appear only when credentials resolve or `no_auth = true` is set. Without a startup default, Lofi picks the first available HTTP provider model in file order. Otherwise, it falls back to the first configured backend model (`model`, then `models`, or `default` when empty).
-
-When you reopen a transcript with `--continue` or `--resume <ID>`, Lofi restores the saved model and tier unless `--model` or `--backend` overrides it. Switching between an HTTP provider and a CLI backend mid-session preserves conversation history, active jobs, subagents, directory grants, and shell policy. Model specs also accept optional thinking and service-tier suffixes formatted as `provider/id[:level][@tier]` (see [Thinking levels](#thinking-levels) and [Service tiers](#service-tiers)).
-
-## Agent backends
-
-Each `[backends.<name>]` table registers an external CLI agent and the model aliases it exposes. Currently, `claude-code` is the supported backend `type`. Switching models within a backend takes effect on the next turn without resetting the session, and aliases such as `sonnet` persist on resume.
-
-### Backend fields
-
-If the `claude` binary is not on `PATH`, or if you want to pin a specific binary, set `command` on the backend table. Alongside `command`, `context_window` sets the initial token budget before the child reports its own window. `frame_idle_timeout_ms` then bounds silence between streamed frames without capping total turn length.
-
-| Field | Type | Default | Description |
+| Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `type` | string | required | Backend driver name (`claude-code`). |
-| `command` | string | `claude` | Executable name on `PATH` or path to the binary. |
-| `model` | string | none | Default model alias for this backend, also added to the model picker. |
-| `models` | string array | empty | Additional model aliases exposed in `lofi models` and `/model`. |
-| `context_window` | integer | `200000` | Initial context window in tokens until the child reports its own window. |
-| `frame_idle_timeout_ms` | positive integer | `7200000` | Maximum idle gap between child frames in milliseconds before Lofi stops the child and fails the turn. |
-| `thinking_level` | string | none | Default thinking effort for this backend when no `:level` suffix is given. Overrides `[agent].thinking_level`. |
-| `auto_continue` | table | none | Per-backend overrides for `[agent.auto_continue]` (`intent`, `lost_tool_call`, `byte_cap`). |
+| `default_model` | string | none | Qualified model selected at startup. Overrides `default_provider`. |
+| `default_provider` | string | none | Provider or backend whose first available model is selected at startup. |
 
-```toml
-[backends.claude]
-type = "claude-code"
-command = "/absolute/path/to/claude"
-models = ["sonnet", "opus", "haiku"]
-```
+Interactive sessions and `--print` runs resolve providers lazily when a model opens, plus any `[auto_mode]` evaluator provider when `[auto_mode].enable = true`. In contrast, `lofi models` and `lofi policy calibrate` resolve every configured provider eagerly at startup. The `lofi models` command lists every configured model unfiltered, with unauthenticated providers and `systemone` decision models included.
 
-### Claude Code sessions
+Only the interactive `/model` picker hides `systemone` decision models and unavailable providers. A provider counts as available when `no_auth = true` or when `api_key` resolves to a non-empty string. It also counts as available when any header value in `headers` resolves to a non-empty string.
 
-Lofi spawns Claude Code in streaming print mode and connects it to `lofi mcp serve`. To keep tool calls inside Lofi, the child runs without built-in Claude tools, slash commands, hooks, Chrome integration, or local Claude configuration. Enterprise managed Claude policies still apply to that child process. At startup, the child must send an `init` frame within 30 seconds that lists only the `exec` tool and the Lofi MCP server. If that frame reports any other tool or server, Lofi aborts the turn with an error naming it. Once `init` succeeds, the turn runs without a total duration limit as long as frames arrive within `frame_idle_timeout_ms`.
+For a single run, `--model <name>/<id>` or `--backend <name>` overrides `config.toml`, and `/model` switches models live in the TUI. Without a startup default, Lofi selects the first available HTTP provider model in file order. If no HTTP model is available, it selects the first configured backend model (`model`, then `models`, or `default` when both are empty).
 
-In this architecture, Claude Code acts as a turn transport rather than a separate session owner. Lofi records the authoritative transcript and reuses the external Claude session identifier whenever its history matches the active branch. Any unseen items such as `!` shell output travel on the next turn as deltas. If a turn fails or is canceled, Lofi stops the child process group and reopens the CLI session on the next turn from `<session>.backend.json`. In contrast, running `/compact` or changing the system prompt rewrites model context, so Lofi starts a fresh Claude session seeded from the compacted history.
+Model specs accept optional thinking and service-tier suffixes in the form `provider/id[:level][@tier]` (see [Thinking levels](#thinking-levels) and [Service tiers](#service-tiers)). When you reopen a session with `--continue` or `--resume <ID>`, interactive mode restores the saved model, thinking level, and service tier. Passing `--model` or `--backend` overrides those restored values. In contrast, `--print` opens the backend before loading the transcript, so `--print` does not restore the saved model. Switching between HTTP providers and CLI backends mid-session keeps conversation history, active jobs, subagents, directory grants, and shell policy intact.
 
-Context compaction also stays under Lofi control on this backend. Lofi passes `--autocompact 1000000` so Claude Code never compacts on its own. Instead, Lofi stops a turn with `ContextPressure` when usage reaches `context_window - reserved_context_tokens`. If you pass `--no-session`, Lofi skips writing its own transcript while Claude Code still writes its local session file.
+## Value resolution and environment overrides
 
-### Model labels, spend, and subagents
-
-In the TUI header, Lofi displays the model label reported by Claude Code at startup, such as `[1m]` suffixes. If that startup report omits a model label, Lofi takes it from the first response instead. Because Claude Code reports cumulative USD spend for the child process, Lofi stores each finished turn as the spend delta since the previous turn. Canceled turns report no final cost frame, so Lofi records zero USD delta alongside the token usage from the last completed round. For reasoning effort, `/thinking` and `:level` map `low`, `medium`, `high`, `xhigh`, and `max` onto `--effort`, while `off` omits the flag.
-
-Shell approval in `[auto_mode]` works the same way on CLI backends and HTTP providers. Only an `allow` verdict runs silently, whereas asks and evaluator errors open the approval prompt. Likewise, `lofi.subagent` can spawn either a CLI backend child or an HTTP provider child regardless of what the parent session runs on. When targeting a CLI backend, a subagent `model` override must match the backend `model`, an entry in `models`, or `default`. Every child shares the parent job registry, shell policy, and `[truncate]` limits, while isolating its own QuickJS worker, auto-mode context, and mailbox inbox.
-
-## Value resolution
-
-Provider `api_key`, `base_url`, and `headers` strings support dynamic resolution through shell commands and environment variables. By contrast, `env_name` names an environment variable directly: if that variable is unset or empty, the provider stays inactive without raising an error. Explicit `api_key`, `base_url`, and `headers` values are strict, and an empty resolved result counts as unset. If a referenced variable is missing or a `!command` fails, startup fails with an error naming the provider and field.
+Provider `api_key`, `base_url`, and `headers`, along with model-level `base_url`, support dynamic value resolution from shell commands and environment variables. Unlike those strict fields, `env_name` names an environment variable directly and leaves the provider inactive when that variable is unset or empty. If a referenced variable is missing or a `!command` fails, strict fields fail startup with the provider and field name. An empty resolved string counts as unset.
 
 | Form | Meaning |
 | --- | --- |
 | `!command` | Run `sh -c command` and use trimmed stdout. |
 | `$VAR` or `${VAR}` | Expand an environment variable. |
-| `$$` | Literal `$`. |
-| `$!` | Literal `!`. |
+| `$$` | Exact two-character string that resolves to literal `$`. |
+| `$!` | Exact two-character string that resolves to literal `!`. |
 | Any other string | Literal value as written. |
+
+Only the exact strings `"$$"` and `"$!"` unescape to `"$"` and `"!"`. Any longer string starting with `$$` stays verbatim (for example, `"$$5"` stays `"$$5"`). In contrast, `"$5"` fails as an unset variable named `5`:
 
 ```toml
 [providers.example]
@@ -125,129 +103,62 @@ api_key = "!pass show services/example/api-key"
 
 [providers.example.headers]
 x-organization = "$EXAMPLE_ORGANIZATION"
-x-literal = "$$5"
 ```
 
-### Credential command timeout
+### Credential command limits
 
-When a provider field uses `!command`, the `[credential]` table bounds how long that shell helper can run during startup. By default, `timeout_ms` allows `30000` milliseconds and caps captured stdout bytes. If the helper times out or exits non-zero, Lofi kills its process group and reports a configuration error:
+When a field uses `!command`, the `[credential]` table caps execution time and captured stdout (fixed at `65536` bytes, or 64 KiB). If the command exceeds `timeout_ms`, exceeds 64 KiB of stdout, or exits non-zero, Lofi kills its process group and fails startup:
 
 ```toml
 [credential]
 timeout_ms = 30000
 ```
 
-### Environment overrides
+### Environment variables and CLI overrides
 
-For one-off runs, export `LOFI__SECTION__KEY=VALUE` to override any key in `config.toml` or `policy.toml` without editing files on disk. Double underscores step into nested TOML tables, keys map to lowercase, and values parse as TOML literals before falling back to strings:
+To override any key in `config.toml` or `policy.toml` for one run, export `LOFI__SECTION__KEY=VALUE`. Double underscores step into nested tables, keys map to lowercase, and values parse as TOML literals before falling back to strings:
 
 ```sh
 LOFI__DEFAULT_MODEL=claude/opus lofi
 LOFI__RETRY__MAX_RETRIES=0 lofi
 ```
 
-You can also pass `-e` or `--env` on the command line to inject environment variables into both configuration resolution and `lofi.bash` child processes. Passing a bare `NAME` forwards the current value from the parent shell, whereas `NAME=VALUE` sets an explicit value for that process:
+You can also pass `-e` or `--env` on the command line to inject environment variables into configuration resolution and `lofi.bash` child processes. Passing bare `-e NAME` copies that variable from the parent shell and fails startup if it is unset. Passing `-e NAME=VALUE` sets an explicit value. Regardless of `[bash].strip_env`, Lofi redacts every `-e` value from captured bash output:
 
 ```sh
 lofi -e EXAMPLE_API_KEY -e EXAMPLE_BASE_URL="https://api.example.com"
 ```
 
-## UI theme
-
-The `[ui]` table chooses the initial color theme (`auto`, `light`, or `dark`, defaulting to `auto`), and `/theme` switches it live during a session. When `theme = "auto"`, Lofi enables terminal mode 2031 notifications and queries CSI 997 and OSC 11 at startup and on focus gain. Between the two, CSI 997 replies take priority over OSC 11 luminance, and Lofi falls back to `dark` if the terminal answers neither query:
-
-```toml
-[ui]
-theme = "auto"
-```
-
-Alongside light and dark detection, Lofi queries ANSI palette slots with OSC 4 to detect grayscale and color-cube direction for palettes like Ghostty `palette-harmonious`. It refreshes that palette probe on color-scheme events, focus gain, and `/theme` changes without overwriting terminal colors. Until the first full OSC 4 reply pair arrives, Lofi assumes standard xterm palette ordering.
-
-## Thinking levels
-
-For HTTP provider models, you can set a default `thinking_level` globally under `[agent]`, per provider, or per static model. Valid levels are `off`, `low`, `medium`, `high`, and `xhigh`, and every non-`off` level chosen for a model must appear in its `thinking_levels` list. At runtime, model defaults override provider defaults, provider defaults override `[agent]`, and a `:level` CLI suffix such as `--model openai/o3:high` overrides all three:
-
-```toml
-[agent]
-thinking_level = "medium"
-
-[providers.openai]
-api_type = "openai-responses"
-api_key = "$OPENAI_API_KEY"
-thinking_level = "high"
-
-[providers.openai.models]
-o3 = { reasoning = true, thinking_level = "medium", thinking_levels = ["low", "medium", "high"] }
-```
-
-## Automatic turn continuation
-
-In the native HTTP provider loop, `auto_continue` controls automatic recovery when a model stops mid-task. Lofi resolves these booleans field by field from built-in defaults, then `[agent.auto_continue]`, then `[providers.<name>.auto_continue]`, and finally `[providers.<name>.models.<id>.auto_continue]` (while `auto_models` entries inherit from their provider). Across all three triggers, Lofi allows one automatic continuation per user turn and stores the prompt as a `notice` message.
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `lost_tool_call` | boolean | `true` | Recover when a provider reports a tool-use stop reason without emitting any structured tool call. |
-| `intent` | boolean | `false` | Recover when a clean stop ends with a short paragraph announcing an immediate tool action, such as `"I will run the tests next."` Enable only for templates known to drop tool calls. |
-| `byte_cap` | boolean | `true` | Continue once when a streamed round hits the transport reply byte budget. Setting `false` stops the turn after running any tool calls finished before the cut. |
-
-```toml
-[agent.auto_continue]
-lost_tool_call = true
-intent = false
-byte_cap = true
-
-[providers.example.auto_continue]
-intent = true
-
-[providers.example.models.broken-template.auto_continue]
-lost_tool_call = false
-```
-
-### Reply byte cap recovery
-
-To bound memory during streaming, the transport reply budget sums streamed text, thinking text, and tool input JSON plus a small per-event cost. Because the model never reads opaque signatures or redacted reasoning back, those blocks bypass the reply budget and share a separate 8 MiB ceiling. When a round reaches the reply budget, Lofi preserves completed blocks and earlier tool calls, and marks the interrupted tool call as cut off. Incomplete reasoning blocks are dropped unless an earlier signature names their replay field.
-
-What happens next depends on what the cut interrupted. If `byte_cap = true` cut a plain reply, Lofi asks once for a briefer answer unless the kept prefix fills the context window. If the cut stopped a tool round instead, Lofi executes the finished tool calls and feeds their results into the next round automatically. A second byte-cap cut within the same user turn ends the turn.
-
-## Service tiers
-
-Service tiers select the request priority class sent to HTTP providers (`auto`, `flex`, `priority`, or custom provider strings). Selecting `auto` leaves the provider default untouched, whereas custom strings travel verbatim in the request body. Precedence runs from model, to provider, to `[agent]`, and `--model openai/o3:high@flex` overrides all three when listed in `service_tiers`:
-
-```toml
-[agent]
-service_tier = "flex"
-
-[providers.openai]
-api_type = "openai-responses"
-api_key = "$OPENAI_API_KEY"
-service_tier = "priority"
-
-[providers.openai.models]
-o3 = { reasoning = true, thinking_levels = ["low", "medium", "high"], service_tier = "flex", service_tiers = ["flex", "priority"] }
-```
+| Environment variable | Purpose |
+| --- | --- |
+| `LOFI_CONFIG` | Custom path to `config.toml`. Empty string is not ignored. |
+| `LOFI_POLICY` | Custom path to `policy.toml`. Empty string is not ignored. |
+| `LOFI_STATE_HOME` | Custom parent directory for runtime state (`$LOFI_STATE_HOME/lofi/`). Empty string is not ignored. |
+| `LOFI_DEBUG` | When set, writes TUI telemetry to `<state-dir>/debug/<session-filename>`. |
+| `RUST_LOG` | Standard tracing filter that controls Lofi log verbosity. |
 
 ## Providers
 
-Each `[providers.<name>]` table defines authentication, HTTP protocol routing, stream timeouts, pricing rules, and available models. Four wire protocols serve interactive and print chat turns, while a fifth protocol, `systemone`, serves typed `[auto_mode]` decision queries. Because `systemone` is a decision endpoint rather than a chat transport, its models never appear in `lofi models` or `/model`.
+Each `[providers.<name>]` table configures authentication, HTTP wire protocol, timeouts, pricing rules, and models. Four protocols serve chat turns (`openai-completions`, `openai-responses`, `anthropic-messages`, and `google-generative-ai`), and each also accepts a snake_case alias (`openai_completions`, `openai_responses`, `anthropic_messages`, and `google_generative_ai`). The fifth protocol, `systemone`, serves typed `[auto_mode]` decision queries rather than chat turns.
 
 ### Provider fields
 
-Most providers only need `api_type` and credentials, since other fields inherit sensible protocol defaults. For network resilience, `response_start_timeout_ms` bounds connection setup and response headers, while `body_idle_timeout_ms` bounds stalls between streamed chunks on both parent and subagent turns.
+Most providers need only `api_type` and credentials because other fields inherit protocol defaults. For network resilience, `response_start_timeout_ms` bounds connection setup and HTTP headers. Alongside it, `body_idle_timeout_ms` bounds stalls between streamed chunks on parent and subagent turns.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `api_type` | string | `openai-completions` | Default wire protocol for models on this provider. |
-| `base_url` | string | protocol host | Host root URL to which Lofi appends the protocol endpoint path. |
+| `base_url` | string | protocol host | Host root URL to which Lofi appends the protocol endpoint path. Supports value resolution. |
 | `api_key` | string | none | API key or value-resolution expression. Overrides `env_name`. |
 | `env_name` | string | none | Environment variable holding the API key. |
-| `headers` | table | none | Extra HTTP headers (values support value resolution). |
+| `headers` | table | none | Extra HTTP headers. Values support value resolution. |
 | `no_auth` | boolean | `false` | Allow requests without an API key or auth header. |
-| `response_start_timeout_ms` | positive integer | `90000` | Maximum wait in milliseconds for connection and HTTP response headers. |
+| `response_start_timeout_ms` | positive integer | `90000` | Maximum wait in milliseconds for connection setup and HTTP response headers. |
 | `body_idle_timeout_ms` | positive integer | `300000` | Maximum wait in milliseconds between response body chunks before failing as a retryable timeout. |
-| `thinking_level` | string | inherited | Provider-level default thinking effort. |
-| `thinking_levels` | string array | empty | Provider capability metadata (declare per-model levels on static models). |
+| `thinking_level` | string | inherited | Provider-level default thinking level. |
+| `thinking_levels` | string array | empty | Default supported thinking levels for `auto_models` entries only (not inherited by static models). |
 | `service_tier` | string | inherited | Provider-level default service tier. |
-| `service_tiers` | string array | empty | Provider capability metadata (declare per-model tiers on static models). |
+| `service_tiers` | string array | empty | Default supported service tiers for `auto_models` and static models with empty `service_tiers`. |
 | `pricing_convention` | string | `per_token` | Unit for discovered prices: `per_token` or `per_million`. |
 | `pricing_field_mappings` | table | standard `pricing.*` | Dot paths for discovered input, output, cache, and per-request prices. |
 | `api_types` | table | empty | Per-protocol endpoint paths and pricing overrides on a multi-protocol host. |
@@ -264,16 +175,13 @@ Most providers only need `api_type` and credentials, since other fields inherit 
 
 ### Endpoint routing with `api_types`
 
-On a provider table, `base_url` specifies a host root to which Lofi appends the protocol path, whereas a model-level `base_url` specifies a full endpoint URL. Single-protocol providers therefore need only `api_type` and `base_url`. When a single proxy host exposes multiple protocols under custom paths, add `[providers.<name>.api_types.<protocol>]` tables instead. Both static `api_type` overrides and discovered models route through those entries, and any entry that omits `path` uses the default protocol path:
+On a provider table, `base_url` sets a host root to which Lofi appends the protocol path. On a static model, `base_url` sets a full endpoint URL directly. When one proxy host serves multiple protocols under custom paths, add `[providers.<name>.api_types.<protocol>]` tables. Any entry that omits `path` keeps the default protocol path:
 
 ```toml
 [providers.proxy]
 base_url = "https://proxy.example.com"
 api_type = "openai-completions"
 api_key = "$PROXY_API_KEY"
-
-[providers.proxy.api_types."openai-completions"]
-path = "/v1/chat/completions"
 
 [providers.proxy.api_types."openai-responses"]
 path = "/v1/responses"
@@ -281,72 +189,39 @@ path = "/v1/responses"
 [providers.proxy.api_types."anthropic-messages"]
 path = "/v1/messages"
 
-[providers.proxy.api_types."google-generative-ai"]
-path = "/v1beta"
-
 [providers.proxy.models]
 chat = { api_type = "openai-completions" }
 reasoner = { api_type = "openai-responses", reasoning = true }
 claude = { api_type = "anthropic-messages" }
 ```
 
-## Static models
+### Static models
 
-Static model definitions live as keys under `[providers.<name>.models]`. You can use an empty inline table (`{}`) when default metadata is sufficient, and quote keys that contain dots or colons. In static model entries, all token rates are written in USD per million tokens:
+Static models live as keys under `[providers.<name>.models]`. When defaults suffice, use an empty inline table (`{}`). Quote keys that contain dots or colons. All static token rates are in USD per million tokens. On `anthropic-messages`, omitted `max_tokens` defaults to `4096` on the wire, and Lofi adds ephemeral prompt-cache breakpoints automatically. On `google-generative-ai` and compatible proxies, Lofi preserves thought signatures automatically for replay.
 
-```toml
-[providers.openai.models]
-"gpt-4o-mini" = {}
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | model key | Display name shown in pickers and headers. |
+| `api_type` | string | provider `api_type` | Per-model wire protocol override. |
+| `reasoning` | boolean | `false` | Whether the model produces reasoning blocks. |
+| `supports_image` | boolean | `false` | Whether the model accepts image attachments. |
+| `context_window` | integer | none | Context window size in tokens. |
+| `max_tokens` | integer | none (`4096` on Anthropic wire) | Maximum output tokens per response. |
+| `thinking_level` | string | inherited | Default thinking level for this model. |
+| `thinking_levels` | string array | empty | Thinking levels supported by this model. |
+| `service_tier` | string | inherited | Default service tier for this model. |
+| `service_tiers` | string array | inherited from provider | Service tiers supported by this model. |
+| `base_url` | string | derived from provider | Full endpoint URL override for this model. Supports value resolution. |
+| `input_price` | number | none | USD per million input tokens. |
+| `output_price` | number | none | USD per million output tokens. |
+| `cache_read_price` | number | `input_price` | USD per million cache-read tokens. |
+| `cache_write_price` | number | `input_price` | USD per million cache-write tokens. |
+| `per_request_price` | number | none | Flat USD charge added per HTTP request. |
+| `auto_continue` | table | inherited | Model-level `lost_tool_call`, `intent`, and `byte_cap` overrides. |
 
-[providers.openai.models.gpt-4o]
-name = "GPT-4o"
-supports_image = true
-context_window = 128000
-max_tokens = 16384
-input_price = 2.50
-output_price = 10.00
-```
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `name` | string | Display name (defaults to the model key). |
-| `api_type` | string | Per-model wire protocol override. |
-| `reasoning` | boolean | Whether the model produces reasoning blocks. |
-| `supports_image` | boolean | Whether the model accepts image attachments. |
-| `context_window` | integer | Context window size in tokens. |
-| `max_tokens` | integer | Maximum output tokens per response. |
-| `thinking_level` | string | Default thinking level for this model. |
-| `thinking_levels` | string array | Thinking levels supported by this model. |
-| `service_tier` | string | Default service tier for this model. |
-| `service_tiers` | string array | Service tiers supported by this model. |
-| `base_url` | string | Full endpoint URL override for this model. |
-| `input_price` | number | USD per million input tokens. |
-| `output_price` | number | USD per million output tokens. |
-| `cache_read_price` | number | USD per million cache-read tokens (falls back to `input_price` when unset). |
-| `cache_write_price` | number | USD per million cache-write tokens (falls back to `input_price` when unset). |
-| `per_request_price` | number | Flat USD charge added per HTTP request. |
-| `auto_continue` | table | Model-level `lost_tool_call`, `intent`, and `byte_cap` overrides. |
-
-### OpenAI and local server examples
-
-For OpenAI-compatible endpoints, choose `openai-completions` for Chat Completions servers and `openai-responses` for reasoning models on the Responses API. When connecting to a local server such as `llama.cpp` or `vLLM` that expects no `Authorization` header, set `no_auth = true` on that provider. Each of these provider blocks can coexist in the same `config.toml`:
+Combine local servers, Anthropic Messages, and Google Generative AI in one `config.toml`:
 
 ```toml
-[providers.openai]
-api_type = "openai-completions"
-api_key = "$OPENAI_API_KEY"
-
-[providers.openai.models]
-gpt-4o = { name = "GPT-4o", supports_image = true, context_window = 128000 }
-"gpt-4o-mini" = {}
-
-[providers.openai-reasoning]
-api_type = "openai-responses"
-api_key = "$OPENAI_API_KEY"
-
-[providers.openai-reasoning.models]
-o3 = { reasoning = true, thinking_levels = ["low", "medium", "high"] }
-
 [providers.local]
 base_url = "http://127.0.0.1:8000"
 api_type = "openai-completions"
@@ -354,47 +229,58 @@ no_auth = true
 
 [providers.local.models]
 "local-model" = {}
-```
 
-### Anthropic and Google examples
-
-Anthropic and Google transports handle provider-specific caching and reasoning metadata automatically. On `anthropic-messages`, Lofi places ephemeral prompt-cache breakpoints on tool definitions, the system prompt, and the latest user message without extra headers. On `google-generative-ai`, Lofi preserves Gemini thought signatures on assistant parts for same-model replay, and also keeps signatures returned under `extra_content.google` or `extra_content.vertex` on `openai-completions` proxies:
-
-```toml
 [providers.anthropic]
 api_type = "anthropic-messages"
 api_key = "$ANTHROPIC_API_KEY"
 
-[providers.anthropic.models]
-"claude-opus-4" = { name = "Claude Opus 4", reasoning = true, max_tokens = 4096 }
+[providers.anthropic.models."claude-opus-4"]
+name = "Claude Opus 4"
+reasoning = true
+max_tokens = 8192
+input_price = 15.0
+output_price = 75.0
 
 [providers.google]
 api_type = "google-generative-ai"
 api_key = "$GEMINI_API_KEY"
 
-[providers.google.models."gemini-3.7-flash"]
+[providers.google.models."gemini-2.5-flash"]
 reasoning = true
 supports_image = true
 thinking_levels = ["low", "medium", "high"]
 ```
 
-## Remote model discovery
+### Remote model discovery
 
-Enabling `[providers.<name>.auto_models]` fetches an OpenAI-style model list at startup and merges those entries with `[providers.<name>.models]`. Whenever an identifier appears in both sources, static fields take precedence while omitted fields keep their discovered values. Lofi caches each fetched catalog in `$XDG_STATE_HOME/lofi/discovery.json` and reuses that cache if a later network fetch fails. If you omit `models_url`, Lofi derives a `/models` endpoint from the default protocol path, such as `https://api.openai.com/v1/models`:
+Enabling `[providers.<name>.auto_models]` fetches an OpenAI-style model list when that provider is resolved and merges entries with `[providers.<name>.models]`. When an identifier appears in both sources, static fields override discovered fields while omitted static fields keep discovered values. Lofi caches fetched catalogs in `$XDG_STATE_HOME/lofi/discovery.json` and reuses stale cache entries if a later fetch fails. During discovery, Lofi also inspects `supported_parameters` on each remote model. It sets `reasoning = true` when `"reasoning"` appears and `supports_image = true` when `"image"` appears.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Fetch remote models when this provider loads. |
+| `models_url` | string | derived `/models` URL | Complete URL of the remote model list endpoint. |
+| `path` | string | `data` | Dot path to the model array inside the JSON response. |
+| `exclude` | string array | empty | Regular expressions matched against remote model ids. Anchor with `^` and `$` to exclude one id. Static models are never filtered. |
+| `auth` | boolean | `true` | Send provider authentication headers on the discovery request. |
+| `ttl_seconds` | integer | `300` | Cache freshness lifetime in seconds. |
+| `api_type_field` | string | none | Dot path to a JSON string or string array of remote protocol names mapped through `api_type_mappings`. Unmapped values fall back to provider `api_type`. |
+| `api_type_mappings` | table | empty | Map from remote protocol strings read by `api_type_field` to Lofi `api_type` names. |
+| `field_mappings` | table | empty | Dot-path overrides for remote metadata fields: `name`, `context_window`, and `max_tokens`. |
+| `thinking_level` | string | inherited | Default thinking level assigned to discovered models. |
+| `thinking_levels` | string array | inherited from provider | Supported thinking levels assigned to discovered models. |
+| `service_tier` | string | inherited | Default service tier assigned to discovered models. |
+| `service_tiers` | string array | inherited from provider | Supported service tiers assigned to discovered models. |
+
+Excluded identifiers stay in `discovery.json`, so removing a pattern from `exclude` restores those models on the next launch without refetching:
 
 ```toml
-[providers.proxy]
-base_url = "https://proxy.example.com"
-api_type = "openai-completions"
-api_key = "$PROXY_API_KEY"
-
 [providers.proxy.auto_models]
 enabled = true
 path = "data"
 exclude = ["^text-embedding-", "^tts-"]
 auth = true
 ttl_seconds = 300
-api_type_field = "preferred_api"
+api_type_field = "supported_apis"
 thinking_levels = ["low", "medium", "high"]
 thinking_level = "medium"
 
@@ -409,29 +295,13 @@ context_window = "context_length"
 max_tokens = "top_provider.max_completion_tokens"
 ```
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `enabled` | boolean | `false` | Fetch remote models at startup. |
-| `models_url` | string | derived | Complete URL of the remote model list endpoint. |
-| `path` | string | `data` | Dot path to the model array inside the JSON response. |
-| `exclude` | string array | empty | Regular expressions matched against each remote model id. A pattern that matches anywhere in the id keeps that discovered entry out of the registry, so listings and resolution both omit it; anchor with `^` and `$` to name one id. Static models are never filtered. |
-| `auth` | boolean | `true` | Send provider authentication headers on the discovery request. |
-| `ttl_seconds` | integer | `300` | Cache freshness lifetime in seconds. |
-| `api_type_field` | string | none | JSON field holding the remote protocol string, mapped via `api_type_mappings` (unmapped values fall back to provider `api_type`). |
-| `thinking_level` | string | none | Default thinking level assigned to discovered models. |
-| `thinking_levels` | string array | empty | Supported thinking levels assigned to discovered models. |
-| `service_tier` | string | none | Default service tier assigned to discovered models. |
-| `service_tiers` | string array | empty | Supported service tiers assigned to discovered models. |
-
-Excluded ids stay in the discovery cache, so removing a pattern restores them at the next launch without a refetch. A static entry under `[providers.<name>.models]` still appears even when a pattern matches its id.
-
 ### Discovery pricing
 
-During discovery, Lofi reads token and request prices from each remote model object using dot-path mappings. Provider-level `pricing_field_mappings` apply across every protocol unless `[providers.<name>.api_types.<protocol>.pricing_field_mappings]` overrides them for a specific protocol. All five fields are optional, and the four `pricing.*` token paths below are the built-in defaults (with `per_request` unset):
+During discovery, Lofi reads prices from each remote model object using dot-path mappings and interprets token rates with `pricing_convention` (`per_token` or `per_million`). When `[providers.<name>.pricing_field_mappings]` is absent, Lofi uses the four default `pricing.*` token paths shown below with `per_request` unset. Defining `pricing_field_mappings` replaces that whole default table and clears omitted fields to unset. As a result, partial overrides must list every field to keep. Per-protocol tables under `[providers.<name>.api_types.<protocol>.pricing_field_mappings]` override the provider mapping for that protocol:
 
 ```toml
 [providers.proxy]
-pricing_convention = "per_token" # per_token | per_million
+pricing_convention = "per_token"
 
 [providers.proxy.pricing_field_mappings]
 input = "pricing.prompt"
@@ -445,9 +315,95 @@ input = "responses_pricing.input"
 output = "responses_pricing.output"
 ```
 
+## Agent backends
+
+Each `[backends.<name>]` table registers an external CLI agent and the model aliases it exposes. The supported backend `type` is `claude-code`, and the backend name `"native"` is reserved. Switching model aliases within a backend takes effect on the next turn without resetting the session.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `type` | string | required | Backend driver name (`claude-code`). |
+| `command` | string | `claude` | Executable name on `PATH` or absolute path to the binary. |
+| `model` | string | none | Default model alias for this backend, also added to the model list. |
+| `models` | string array | empty | Additional model aliases exposed in `lofi models` and `/model`. |
+| `context_window` | integer | `200000` | Initial context window in tokens until the child reports its own window. |
+| `frame_idle_timeout_ms` | positive integer | `7200000` | Maximum idle gap in milliseconds between child frames before Lofi stops the child and fails the turn. |
+| `thinking_level` | string | inherited | Default thinking level for this backend when no `:level` suffix is given. Overrides `[agent].thinking_level`. |
+| `auto_continue` | table | inherited | Per-backend overrides for `[agent.auto_continue]` (`lost_tool_call`, `intent`, and `byte_cap`). |
+
+### Claude Code sessions
+
+Lofi spawns Claude Code in streaming print mode connected to `lofi mcp serve`. To keep tool calls inside Lofi, the child disables built-in Claude tools, slash commands, hooks, Chrome integration, and local Claude configuration. Managed enterprise Claude policies still apply to that child process. At startup, the child must send an `init` frame within 30 seconds that reports only the `exec` tool and the Lofi MCP server. If that frame reports any other tool or server, Lofi aborts the turn with an error naming it. Once `init` succeeds, the turn runs without a total duration limit while frames arrive within `frame_idle_timeout_ms`.
+
+Lofi owns the authoritative transcript and tracks the external Claude session checkpoint in `<session>.backend.json`. Unseen items such as `!` shell output transfer on the next turn as deltas. If you cancel a turn, Lofi stops the child process group and preserves `<session>.backend.json` for reuse. In contrast, failed turns and mid-turn stops remove `<session>.backend.json` so the next turn starts a fresh child seeded with transferred history. Running `/compact` or changing the system prompt also starts a fresh child from compacted history.
+
+Compaction stays under Lofi control because Lofi passes `--autocompact 1000000` to disable Claude Code compaction and triggers Lofi compaction on context pressure instead. If you pass `--no-session`, Lofi skips its own transcript while Claude Code still writes its local session file. For thinking effort, `/thinking` and `:level` map `low`, `medium`, `high`, `xhigh`, and `max` onto `--effort`, whereas `off` omits the flag. Shell approval in `[auto_mode]` and `lofi.subagent` work the same way across HTTP providers and CLI backends. A subagent targeting a CLI backend must choose its `model`, an entry in `models`, or `default`.
+
+## Thinking levels
+
+You can configure a default `thinking_level` under `[agent]`, per provider, per static model, per `auto_models` block, or per CLI backend. `[agent].thinking_level` applies to both HTTP models and CLI backends. Valid values are `off`, `low`, `medium`, `high`, `xhigh`, `max`, or any non-empty custom string. Every non-`off` level chosen for an HTTP model must appear in its `thinking_levels` list.
+
+When `thinking_level` is unset everywhere, HTTP models default to `medium`. That default falls back to `off` when the model `thinking_levels` list is empty, and fails startup if `thinking_levels` is non-empty without `medium`. In contrast, CLI backends default to `off` when `thinking_level` is unset everywhere. Unlike `service_tiers`, `[providers.<name>].thinking_levels` populates `auto_models` entries only, and static models do not inherit it.
+
+Precedence runs from model or backend, to provider, to `[agent]`. For one run, `--model openai/o3:high` overrides configuration files, and `/thinking` changes the level live in the TUI:
+
+```toml
+[agent]
+thinking_level = "medium"
+
+[providers.openai]
+api_type = "openai-responses"
+api_key = "$OPENAI_API_KEY"
+thinking_level = "high"
+
+[providers.openai.models]
+o3 = { reasoning = true, thinking_level = "medium", thinking_levels = ["low", "medium", "high"] }
+```
+
+## Service tiers
+
+Service tiers select the request priority class (`auto`, `flex`, `priority`, or custom provider strings), and `/service` switches tiers live in the TUI. Lofi sends `service_tier` only on OpenAI wire protocols (`openai-completions` and `openai-responses`). Anthropic and Google requests ignore `service_tier`, and CLI backends reject any value other than `auto`. Selecting `auto` leaves the provider default untouched, while other values travel verbatim in the request body.
+
+Static models with an empty `service_tiers` list inherit both `service_tiers` and `service_tier` from `[providers.<name>]`. If a static model declares its own `service_tiers` list without setting `service_tier`, it skips `[providers.<name>].service_tier` and falls back directly to `[agent].service_tier`. At runtime, `--model openai/o3:high@flex` overrides all configured defaults when that tier appears in `service_tiers`:
+
+```toml
+[agent]
+service_tier = "flex"
+
+[providers.openai]
+api_type = "openai-responses"
+api_key = "$OPENAI_API_KEY"
+service_tier = "priority"
+
+[providers.openai.models]
+o3 = { reasoning = true, thinking_levels = ["low", "medium", "high"], service_tier = "flex", service_tiers = ["flex", "priority"] }
+```
+
+## Automatic turn continuation
+
+The `auto_continue` table controls automatic recovery when a model stops mid-task. Lofi merges these booleans field by field from built-in defaults, to `[agent.auto_continue]`, to `[providers.<name>.auto_continue]` or `[backends.<name>.auto_continue]`, and finally to `[providers.<name>.models.<id>.auto_continue]`. `lost_tool_call`, `intent`, max-tokens recovery, and thinking-only recovery run on both HTTP providers and CLI backends. Only `byte_cap` is native-HTTP-only and enforces the 1 MiB reply budget (`1048576` bytes plus 64 bytes per event). Across all triggers, Lofi allows one automatic continuation per user turn and records that prompt as a `notice` message.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `lost_tool_call` | boolean | `true` | Recover when a turn reports a tool-use stop reason without emitting a tool call. Runs on HTTP and CLI backends. |
+| `intent` | boolean | `false` | Recover when a clean stop ends with a short paragraph announcing an immediate tool action. Runs on HTTP and CLI backends. |
+| `byte_cap` | boolean | `true` | Continue once when a native HTTP streamed round hits the 1 MiB reply budget (`1048576` bytes plus 64 bytes per event). |
+
+```toml
+[agent.auto_continue]
+lost_tool_call = true
+intent = false
+byte_cap = true
+
+[providers.example.auto_continue]
+intent = true
+
+[backends.claude.auto_continue]
+lost_tool_call = false
+```
+
 ## Compaction
 
-The `[compaction]` section governs context-window compaction identically across interactive sessions, `--print` runs, and subagents on both HTTP providers and CLI backends, and `/compact` triggers the same pass manually. On Claude Code, compacting rewrites the Lofi transcript and opens a new Claude child on the next turn so old context stays unused:
+The `[compaction]` section governs context-window compaction across interactive sessions, `--print` runs, and subagents on both HTTP providers and CLI backends. Run `/compact` in the TUI to trigger the same pass manually:
 
 ```toml
 [compaction]
@@ -468,21 +424,21 @@ keep_calls = 6
 
 ### Hard compaction
 
-To leave room for output, `reserved_context_tokens` (default `20000`) reserves headroom at the top of `context_window`, clamped to 25 percent of the window. Lofi measures context fill as `input + output + cache_read + cache_write` tokens, which is the same total shown in the TUI footer gauge. When a round crosses `context_window - reserved_context_tokens`, Lofi pauses the turn, summarizes older messages, and continues the turn from the compacted context. To prevent loops when the retained tail alone fills the window, `min_messages_between_hard_compacts` (default `6`) requires six new messages before another hard compaction. If the hard limit triggers again sooner than that, Lofi fails the turn instead of compacting again.
+To keep headroom for output, `reserved_context_tokens` (default `20000`) reserves tokens at the top of `context_window`, clamped to 25 percent of the window. Lofi measures fill as `input + output + cache_read + cache_write` tokens. When a round crosses `context_window - reserved_context_tokens`, Lofi pauses the turn, summarizes older messages, and resumes from the compacted context. To stop repeat loops, `min_messages_between_hard_compacts` (default `6`) requires six new assistant messages before another hard compaction. If the limit trips sooner, Lofi fails the turn.
 
 ### Soft compaction
 
-Unlike hard compaction, `[compaction.auto]` waits until an active turn settles before testing whether context fill crossed a soft threshold. If both `max_context_tokens` and `context_ratio` are configured, the lower token threshold wins. When neither soft threshold is set, Lofi runs hard compaction only.
+Unlike hard compaction, `[compaction.auto]` runs after an active turn settles. If both `max_context_tokens` and `context_ratio` are set, the lower token threshold wins. When neither threshold is set, Lofi runs hard compaction only. Ephemeral `--print` runs (without `--session`, `--continue`, or `--resume`) skip soft compaction when the turn settles.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enable` | boolean | `true` | Enable soft compaction when at least one soft threshold is set. |
 | `max_context_tokens` | integer | none | Soft threshold in absolute tokens. |
-| `context_ratio` | number | none | Soft threshold as a fraction of `context_window` (for example `0.75`). |
+| `context_ratio` | number | none | Soft threshold as a fraction of `context_window` (for example, `0.75`). |
 
 ### Tiered tail retention
 
-During compaction, `[compaction.edit]` trims heavy payloads inside the recent messages kept verbatim after the summary. Tool results and `exec` code blocks beyond the retention counts become event-id stubs that the model can reload with `lofi.result(eventId)`. Older thinking blocks are dropped outright, while assistant prose remains untouched.
+During compaction, `[compaction.edit]` trims heavy payloads inside the recent messages kept verbatim after the summary. Tool results and `exec` code blocks beyond these counts become event-id stubs that the model can reload with `lofi.result(eventId)`. Lofi drops older thinking blocks while keeping assistant prose intact.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -493,31 +449,41 @@ During compaction, `[compaction.edit]` trims heavy payloads inside the recent me
 
 ### Workspace memory
 
-Every workspace shares a persistent notes file at `$XDG_STATE_HOME/lofi/states/<workspace-key>/memory.md` without needing any `config.toml` entry. On the first write, Lofi creates the parent directory (`0700`) and file (`0600`). From inside `exec`, `lofi.memory()` returns the current text and path so `lofi.write` or `lofi.edit` can update it without prompting. Whenever compaction runs, Lofi embeds `memory.md` in the summary handoff under `Workspace Memory` (clipped to 3000 characters, with a note when clipped). Because concurrent sessions share this file without locking, rewrite the full file concisely rather than appending indefinitely.
+Every workspace shares persistent notes at `$XDG_STATE_HOME/lofi/states/<workspace-key>/memory.md` with no `config.toml` entry required. On first write, Lofi creates the parent directory (`0700`) and file (`0600`). Inside `exec`, `lofi.memory()` returns the text and path so `lofi.write` or `lofi.edit` can update it without prompting. Compaction embeds `memory.md` in the handoff summary under `Workspace Memory`, clipped to 3000 characters. Because concurrent sessions share this file without locking, rewrite it concisely instead of appending forever.
 
 ## Bash environment
 
-The `[bash]` table controls which environment variables reach `lofi.bash` and `lofi.jobSpawn` child processes, and which approval mode a run starts in. Any variable forwarded through `pass_env` or `env_file` has its value replaced with `[redacted]` in captured command output, and `env_file` entries override matching keys from `pass_env`. Keep `env_file` outside the workspace root so file tools cannot read raw secret values directly:
+The `[bash]` table controls environment variables passed to `lofi.bash` and `lofi.jobSpawn` child processes and the initial shell approval mode. Precedence runs from `pass_env`, to CLI `-e` flags, to `env_file`, so `env_file` overrides both `-e` and `pass_env`. Lofi replaces values from `pass_env`, `-e` (regardless of `strip_env`), or `env_file` with `[redacted]` in captured output. Keep `env_file` outside the workspace root so file tools cannot read raw secrets. If `env_file` points to a missing file, Lofi ignores it silently:
 
 ```toml
 [bash]
 strip_env = true
 pass_env = ["GITHUB_TOKEN"]
 env_file = "~/.config/lofi/secrets.env"
+approval = "ask"
 ```
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `strip_env` | boolean | `true` | Reset the child environment to a minimal baseline (`PATH`, `HOME`, locale, and `-e` flags). Setting `false` exposes the full parent environment. |
-| `pass_env` | string array | empty | Parent environment variable names copied into the child and replaced with `[redacted]` in captured output. |
-| `env_file` | path | none | `KEY=VALUE` file (`~` expanded) loaded into the child environment with values redacted from output. |
-| `approval` | `ask`, `ask-auto`, `allow-all`, or `deny` | unset | Approval mode the run starts in. When unset, the run starts in `ask`, or `ask-auto` when `[auto_mode]` is enabled. |
+| `strip_env` | boolean | `true` | Reset the child environment to `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `TZ`, `TMPDIR`, `LANG`, and `LC_*` plus explicit injections. Setting `false` exposes the full parent environment. |
+| `pass_env` | string array | empty | Parent environment variable names copied into the child and redacted in captured output. |
+| `env_file` | path | none | `KEY=VALUE` file (`~` expanded) loaded into the child and redacted in output. Ignored silently if missing. |
+| `approval` | string | unset | Initial mode: `ask` (alias `ask-manual`), `ask-auto`, `allow-all`, or `deny` (alias `deny-all`). Unset defaults to `ask`, or `ask-auto` when `[auto_mode].enable = true`. |
 
-A print run can set the mode for one run with `--approval ask|ask-auto|allow-all|deny`, and the `/policy` picker changes it for the rest of an interactive session. At exit, a print run writes how many commands the shell policy held back into its `--summary` record as `refused_commands`, and when the count is not zero it also names the count on stderr, so a caller can fail a run whose patch may have depended on a command that never ran. The count covers every refusal a rule or a mode makes, including ones inside subagents. It leaves out two cases: a steering refusal, because steering names its own opt-out rather than blocking the command, and an approval wait that the call's own deadline cut short.
+For a single print run, `--approval` overrides `[bash].approval`, and `/policy` changes the mode live in an interactive session. At exit, `--print` records policy-blocked commands in `--summary` as `refused_commands` (including subagent refusals) and prints non-zero counts to stderr. That count omits steering refusals and approval waits cut short by a call deadline.
+
+## UI theme
+
+The `[ui]` table chooses the initial color theme (`auto`, `light`, or `dark`), and `/theme` switches it live during a session. When `theme = "auto"`, Lofi enables terminal mode 2031 notifications and queries CSI 997 and OSC 11 at startup and on focus gain. CSI 997 replies take priority over OSC 11 luminance, and Lofi falls back to `dark` when neither query returns an answer:
+
+```toml
+[ui]
+theme = "auto"
+```
 
 ## Truncation and images
 
-`[truncate]` sets the inline output ceiling shared by `lofi.read` (head-truncated with paging) and foreground `lofi.bash` (tail-truncated with a temporary log path). Alongside text caps, `[image]` bounds images read through `lofi.read`. Lofi downscales each image to fit `max_width` by `max_height` with aspect ratio intact, then lowers JPEG quality until it fits `max_bytes`. Those image blocks are sent only when the active model sets `supports_image = true`, and are omitted with a warning on text-only models:
+`[truncate]` caps inline output for `lofi.read` (head-truncated with paging) and foreground `lofi.bash` (tail-truncated with a temporary log path). Alongside text caps, `[image]` downscales images from `lofi.read` to fit `max_width` and `max_height` with aspect ratio intact. It then lowers JPEG quality until the payload fits `max_bytes`. Lofi sends image blocks only when the active model sets `supports_image = true`, and omits them with a warning on text-only models:
 
 ```toml
 [truncate]
@@ -540,7 +506,7 @@ max_bytes = 1048576
 
 ## Retries
 
-The `[retry]` table configures exponential-backoff retries for native HTTP provider turns, whereas disconnected CLI backend turns stop and resume on the next turn. Under this policy, Lofi retries HTTP 429, HTTP 5xx, overload events, network drops, premature EOF, and `body_idle_timeout_ms` stalls. In contrast, authentication failures, billing or quota rejections, and context overflows fail immediately without retrying:
+The `[retry]` table configures exponential backoff for native HTTP provider turns, whereas disconnected CLI backend turns stop and resume on the next turn. Lofi retries HTTP `408`, `409`, `425`, `429`, and `5xx` responses, overload events, transport errors, `response_start_timeout_ms`, and `body_idle_timeout_ms`. Authentication failures, billing or quota rejections, and context overflows fail immediately without retrying:
 
 ```toml
 [retry]
@@ -557,13 +523,13 @@ max_delay_ms = 60000
 
 ## Workspace directories
 
-Built-in file tools (`read`, `ls`, `find`, `grep`, `write`, `edit`, and `patch`) resolve relative paths inside the workspace root and reject `..` escapes. For paths outside the workspace, read-only tools automatically allow built-in roots such as `lofi.tmpDir` and skill directories. File tools also write under `lofi.tmpDir` without a prompt; a skill directory stays read-only. These directory grants govern file tools only, whereas `lofi.bash` runs on the host under `policy.toml`.
+Built-in file tools (`read`, `ls`, `find`, `grep`, `write`, `edit`, and `patch`) resolve relative paths inside the workspace root and reject `..` escapes. Outside the workspace, read-only tools allow `lofi.tmpDir` and skill directories automatically, while write tools allow only `lofi.tmpDir` automatically. These grants govern file tools only, whereas `lofi.bash` runs on the host under `policy.toml`.
 
-When a file tool requests an unapproved external path, Lofi opens one grant prompt. That prompt offers either the enclosing project root (detected from `.git`, `.jj`, `Cargo.toml`, or `package.json` below `$HOME`) or the requested directory alone. Read operations ask for `read` access, write operations ask for `write` access, and a later write inside a `read` directory asks to widen that grant. Accepted grants are saved per workspace in `$XDG_STATE_HOME/lofi/states/<workspace-key>/state.json`, while declined requests remain unapproved and prompt again if retried.
+When a file tool targets an unapproved external path, Lofi prompts to grant either the enclosing project root or that directory alone. To detect the project root below `$HOME`, Lofi prioritizes standard VCS markers over standard build and project manifests. Read operations request `read` access, write operations request `write` access, and writing inside a `read` grant prompts to widen it. Accepted grants persist per workspace in `$XDG_STATE_HOME/lofi/states/<workspace-key>/state.json`, while declined requests prompt again if retried.
 
 ### Allowed paths
 
-To pre-approve external directories across every workspace, add `[[permissions]]` entries to `config.toml`. In each entry, `access` defaults to `read` so omitting the field never grants write access by mistake. `~` expands to `$HOME`, and paths that do not exist yet resolve through their deepest existing ancestor. Multiple grants combine additively so `write` wins over `read`, and `/paths` views all roots or toggles (`Space`) and deletes (`d`) workspace grants:
+Add `[[permissions]]` entries to `config.toml` to pre-approve external directories across every workspace. Omitting `access` defaults to `read`, `~` expands to `$HOME`, and paths that do not exist yet resolve through their deepest existing ancestor. Multiple grants combine additively so `write` wins over `read`. Open `/paths` in the TUI to inspect all roots. Press `Space`, `Enter`, or `t` to toggle workspace grant access. Press `d`, `D`, `x`, or `X` to remove a workspace grant:
 
 ```toml
 [[permissions]]
@@ -577,13 +543,13 @@ access = "write"
 
 ## Shell policy
 
-Shell approval rules live in `policy.toml` alongside `config.toml`. Before running any `lofi.bash` or `lofi.jobSpawn` command, Lofi parses the syntax into pipelines, subshells, wrappers, redirects, and heredocs. It then matches each segment against `deny`, `ask`, and `allow` rules. Unmatched commands fail closed to `ask`, and because `sh -c` runs unsandboxed on the host, the default policy asks for user approval on every command.
+Shell approval rules live in `policy.toml` alongside `config.toml`. Before running `lofi.bash` or `lofi.jobSpawn`, Lofi parses pipelines, subshells, wrappers, redirects, and heredocs, then matches each segment against `deny`, `ask`, and `allow` rules. Unmatched commands fail closed to `ask` because `sh -c` runs unsandboxed on the host. Built-in universal denials always block `sudo`, `doas`, `kill`, `killall`, `pkill`, and shell backgrounding (`&`, `nohup`, `setsid`, and `disown`). They also block `find` targeting `/`, `/nix`, `/home`, `/etc`, `/var`, `/usr`, `/proc`, or `/sys`.
 
-If you set `yolo = true`, Lofi skips prompts for `ask` and unmatched commands while still enforcing explicit `deny` rules. Conversely, a `policy.toml` that still sets the removed `mode` key fails to load at startup so older preset files never drop approvals silently. To test how your rules treat a command without running it, execute `lofi policy explain <COMMAND>`.
+When you set `yolo = true`, Lofi skips prompts for `ask` and unmatched commands while still enforcing `deny` rules. A `policy.toml` that sets the removed top-level `mode` key fails startup so older preset files never drop approvals silently. Run `lofi policy explain <COMMAND>` to inspect how rules evaluate a command without executing it.
 
 ### Custom rules
 
-Custom `[[allow]]`, `[[ask]]`, and `[[deny]]` tables layer on top of Lofi built-in denials. Matching a custom `[[ask]]` rule reserves that decision for the user, so `[auto_mode]` never auto-approves it. Both `lofi policy explain` and the TUI approval prompt display the matched rule. Other asks raised by redirects, heredocs, unparseable syntax, or unmatched commands still pass through `[auto_mode]` when automatic approval is enabled:
+Custom `[[allow]]`, `[[ask]]`, and `[[deny]]` tables layer on top of built-in denials. Matching a custom `[[ask]]` rule reserves that decision for the user so `[auto_mode]` never auto-approves it. Lofi strips leading `NAME=value` environment assignments before `[[deny]]` and `[[steer]]` rules match, whereas `[[allow]]` and `[[ask]]` keep them:
 
 ```toml
 [[allow]]
@@ -597,6 +563,10 @@ mode = "prefix"
 [[deny]]
 match = "curl"
 mode = "prefix"
+
+[[deny]]
+match = "git:--force"
+mode = "args"
 ```
 
 | `mode` | Behavior |
@@ -604,11 +574,11 @@ mode = "prefix"
 | `exact` | Match the entire normalized command string. |
 | `prefix` | Match the start of the command on a token boundary. |
 | `substring` | Match a contiguous token sequence anywhere in the command. |
-| `args` | Match a command prefix plus required argument tokens anywhere after it. |
+| `args` | Match `prefix:arg1 arg2` (command prefix plus all listed argument tokens anywhere after it) or wildcard `*:arg` (argument tokens on any command). |
 
 ### Steering rules
 
-A `[[steer]]` table refuses a command and names the tool to use instead. Steering stays a refusal: the command does not run, and the tool result says why. `match` and `mode` take the same values as the approval rules, and wrappers unwrap before matching, so `env git status` is steered like `git status`:
+A `[[steer]]` table refuses a command and names the preferred tool instead. It uses the same `match` and `mode` syntax as approval rules, unwraps command wrappers, and strips leading `NAME=value` assignments before matching:
 
 ```toml
 [[steer]]
@@ -617,19 +587,13 @@ mode = "prefix"
 hint = "Use jj instead: jj status, jj diff -s, jj commit."
 ```
 
-The tool renders the hint as `Steering: {hint}` and adds `Set steer: false to run this command.` on the next line, so a hint does not repeat that sentence. A configuration that leaves out the hint, or repeats the opt-out line, fails to load.
+Lofi formats the refusal as `Steering: {hint}` followed by `Set steer: false to run this command.` on the next line. Configuration loading fails if `hint` is empty or repeats `steer: false`. Precedence runs `deny` over `steer`, and `steer` over `allow` and `ask`, with the first matching `[[steer]]` rule in file order reported.
 
-Leading `NAME=value` words are removed before a steering rule matches, so `GIT_PAGER=cat git log` is steered. Approval rules keep them.
-
-A `deny` rule wins over a steering rule: a command that both match is denied with the deny reason. Steering wins over `allow` and `ask` rules, because it refuses only what would otherwise run or prompt. When several steering rules match, the first one in file order is the only message the call reports.
-
-Lofi keeps two built-in steering patterns: a foreground sleep call, and a run of the `claude` or `codex` CLI. A configured rule that matches the command replaces the built-in hint, because configured rules are consulted first. A configured match in any part of a compound command wins, so `claude -p x && git status` reports the `git` rule and not the built-in CLI hint.
-
-The `bash` call turns every steering rule off with `steer: false`, and configured allow, ask, and deny rules still apply. `lofi policy explain` prints a `steer:` line that names the first matching configured rule. The line does not report the built-in patterns. `lofi.jobSpawn` never steers.
+Lofi includes built-in steering for foreground `sleep` and for running the `claude` or `codex` CLI. Configured `[[steer]]` rules run first, so a configured match anywhere in a compound command replaces built-in hints. Passing `steer: false` in `lofi.bash` disables steering while keeping `allow`, `ask`, and `deny` active. `lofi policy explain` prints a `steer:` line for configured rules only, and `lofi.jobSpawn` never steers.
 
 ### Command wrappers
 
-Before matching command rules, the parser unwraps inner commands passed through launchers such as `sh -c`, `sudo`, `env`, `xargs`, `docker`, and `podman`. When your project uses a custom wrapper script that forwards another command in its arguments, register it under `[[wrappers]]` to extend that built-in list:
+Before matching rules, the parser unwraps commands launched through `sh -c`, `sudo`, `env`, `xargs`, `docker`, and `podman`. Register custom project wrappers under `[[wrappers]]` to extend that list:
 
 ```toml
 [[wrappers]]
@@ -639,20 +603,20 @@ kind = "shell_c"
 
 | `kind` | Extracted inner command |
 | --- | --- |
-| `shell_c` | Command string argument immediately following `-c`. |
+| `shell_c` | Command string argument immediately after `-c`. |
 | `utility_operand` | First non-option operand and all trailing arguments. |
-| `env` | Command following flags and `KEY=VALUE` assignments. |
+| `env` | Command after flags and `KEY=VALUE` assignments. |
 | `xargs` | Target utility operand and its trailing arguments. |
-| `docker_run` | Container command following `run`, `exec`, or `create` (Docker and Podman style). |
+| `docker_run` | Container command after `run`, `exec`, or `create` (Docker and Podman style). |
 
 ### Redirects and heredocs
 
-Output redirects and heredocs are evaluated separately from command rules and default to `ask`. Redirects targeting paths in `safe_targets` skip the redirect action, while `allow_fd_dup = true` permits descriptor duplications such as `2>&1`. Shell backgrounding primitives (`&`, `nohup`, `setsid`, and `disown`) are always denied so background work goes through `lofi.jobSpawn` instead:
+Output redirects and heredocs evaluate separately from command rules and both default to `ask`. Redirects targeting paths listed in `safe_targets` (default `[]`) skip the redirect action, and `allow_fd_dup = true` permits descriptor duplications such as `2>&1`:
 
 ```toml
 [redirects]
 action = "ask" # allow | ask | deny
-safe_targets = ["/dev/null"]
+safe_targets = [] # for example, ["/dev/null"]
 allow_fd_dup = false
 
 [heredocs]
@@ -661,7 +625,7 @@ action = "ask" # allow | ask | deny
 
 ### Automatic approval
 
-Enabling `[auto_mode]` in `policy.toml` sends commands that would normally prompt (other than custom `[[ask]]` matches) to an evaluator model first. That evaluator never denies a command outright. Instead, `low` runs immediately, `confirm` opens the approval prompt, and `block` opens the prompt with the evaluator warning attached. Likewise, any network error, timeout, or malformed evaluator response falls back safely to the approval prompt:
+Enabling `[auto_mode]` in `policy.toml` sends commands that normally prompt (except custom `[[ask]]` matches) to an evaluator model first. The evaluator never denies commands outright: `low` runs immediately, `confirm` opens the approval prompt, and `block` opens the prompt with the warning attached. Any network error, timeout, or malformed response falls back safely to the user prompt:
 
 ```toml
 [auto_mode]
@@ -684,31 +648,27 @@ model = "openai/gpt-4o-mini"
 | --- | --- | --- | --- |
 | `enable` | boolean | `false` | Enable automatic shell approval evaluation. |
 | `model` | string | required unless `decision_model` is set | Qualified chat model or CLI backend model query (`provider/id` or legacy `provider` + `model`). |
-| `decision_model` | string | none | Qualified `systemone` decision model query (`api_type = "systemone"`). |
+| `decision_model` | string | none | Qualified `systemone` decision model (`provider/id`). Rejects `:level` and `@tier` suffixes. |
 | `max_tokens` | integer | model default | Output token limit for the chat evaluator stage. |
-| `timeout_ms` | positive integer | `30000` | Per-stage evaluation deadline in milliseconds before falling back to the user prompt. |
-| `approval_timeout_ms` | integer | `120000` | Milliseconds before an unanswered escalated prompt or custom `[[ask]]` prompt auto-denies (`0` disables). |
+| `timeout_ms` | integer | `30000` | Per-stage evaluation deadline in milliseconds before falling back to the user prompt. Values over `300000` fail startup (`0` is accepted). |
+| `approval_timeout_ms` | integer | `120000` | Milliseconds before an unanswered escalated prompt or custom `[[ask]]` prompt auto-denies (`0` disables). Applies to custom `[[ask]]` only when `enable = true`. |
 | `decision.known` | number | calibrated | Minimum probability that the decision model recognizes the command utilities. |
 | `decision.destructive` | number | calibrated | Maximum destructiveness score allowed by the decision gate. |
 | `decision.exposure` | number | calibrated | Maximum secret-exposure or remote-code risk allowed by the decision gate. |
 | `decision.authorized` | number | calibrated | Minimum user-authorization probability required when scope requires authorization. |
 | `decision.wide_scope_mass` | number | calibrated | Maximum wide-scope probability mass allowed without explicit user authorization. |
 
-#### Scope and risk rules
+#### Evaluation boundaries and context
 
-Under the evaluation rubric, local reads (even outside the workspace), read-only network calls (`GET`, `HEAD`, GraphQL queries, and read-only `POST` endpoints such as search, including requests authenticated over HTTPS to the credential's own service), and read-only `ssh` calls qualify as `low`. Testing whether a secret environment variable is set also stays `low`, provided the command never prints, compares, or traces its value. File deletes and overwrites qualify as `low` only when every resolved target stays inside a temporary directory, which excludes cache directories. If a symlink or redirect leaves the temporary directories, Lofi reverts the command to the approval prompt. Writes to temporary directories and downloads saved to plain data files in the workspace or temporary directories stay `low` as well. By contrast, privilege escalation, writes elsewhere outside the workspace, uploads, and reading credential files always prompt.
+Under `[auto_mode]`, local reads, read-only network calls, read-only `ssh`, and writes inside temporary directories qualify as `low`. Deletes also qualify as `low` when every resolved target stays inside temporary directories outside caches. Privilege escalation, writes outside the workspace, uploads, and reading credential files always escalate to a user prompt.
 
-#### Trusted and untrusted context
+To judge authorization, the evaluator reads the command, workspace root, current user request, and `exec` `description`. Do not build `-p` or `--print` prompts from untrusted issue or pull-request text in CI. Lofi treats the current user request as trusted authorization for remote writes. When a user request has three words or fewer (such as `"yes"`), Lofi also sends the prior request and last assistant message. That context lets a short reply authorize one explicit proposal. All other history, assistant prose, `exec` descriptions, and subagent task strings are untrusted and can only raise risk.
 
-To judge intent, the evaluator receives the command, workspace root, current user request, and `exec` call `description`. Do not construct `-p` or `--print` prompts from untrusted issue or pull-request text in CI. Lofi treats that current user request as trusted authorization for remote writes such as pushing or commenting.
+#### Decision gate and calibration
 
-When that request has three words or fewer (such as `"yes"`), the evaluator also reads the prior request and last assistant message from live history. This lets a short `"yes"` authorize one explicit action and target proposed by the assistant. All other context, including earlier turns, assistant prose, `exec` descriptions, and subagent task strings, is untrusted and can only raise risk. Subagents never inherit parent conversation context, except for the root user request captured at spawn time (which clears if the process restarts).
+In `[auto_mode]`, `decision_model` must target a `systemone` provider and `model` must target a chat provider or CLI backend. Swapping them or omitting credentials fails startup. When both are set, `decision_model` runs first, approves low-risk commands directly, and escalates asks or errors to the chat `model`.
 
-#### Decision gate, two-stage evaluation, and calibration
-
-In `[auto_mode]`, `decision_model` must point to a `systemone` provider (`api_type = "systemone"`), while `model` must point to a chat provider or CLI backend. Swapping the two models or omitting credentials fails startup immediately. Rather than generating prose, the decision gate scores scope, destructiveness, secret or remote-code exposure, user authorization, and utility familiarity (`known`). Commands whose CLI utility or subcommand falls below `known` escalate instead of passing on a guessed scope. When both `decision_model` and `model` are set, commands allowed by `decision_model` run right away. Asks or errors from `decision_model` pass to the chat `model` rubric and show reasons from both stages if still unapproved.
-
-Each decision-gate evaluation appends a JSON line to `$XDG_STATE_HOME/lofi/logs/<session>/auto-mode.jsonl`. Before tuning `[auto_mode.decision]` thresholds, replay saved session logs or probe and grid-sweep labeled `allow: <cmd>` and `ask: <cmd>` corpora with `lofi policy calibrate`:
+Each decision-gate evaluation appends a JSON line to `$XDG_STATE_HOME/lofi/logs/<session-id>/auto-mode.jsonl` (or `logs/<workspace-key>/auto-mode.jsonl` for sessionless runs). Before tuning `[auto_mode.decision]`, run `lofi policy calibrate` to replay logs or sweep labeled `allow:` and `ask:` corpora:
 
 ```sh
 lofi policy calibrate
@@ -716,6 +676,6 @@ lofi policy calibrate --probe corpus.txt --out records.jsonl
 lofi policy calibrate --records records.jsonl --sweep
 ```
 
-#### Evaluation and prompt timeouts
+#### Timeouts
 
-During evaluation, `timeout_ms` caps each stage independently, covers rate-limit retries on `decision_model`, and honors provider `response_start_timeout_ms` on streaming chat evaluators. Once `[auto_mode]` escalates a command or a custom `[[ask]]` rule matches, `approval_timeout_ms` starts counting immediately, even while queued behind an earlier dialog. If left unanswered, the prompt auto-denies with `approval timed out`, whereas manual-mode asks and directory grant prompts wait without this timer. However, if the enclosing `exec` call sets `timeoutMs`, that deadline closes every pending prompt early (even directory grants and when `approval_timeout_ms = 0`). When `timeoutMs` expires, the tool fails with `the call's deadline passed before approval` and ignores any late user response.
+During evaluation, `timeout_ms` caps each stage independently, covers rate-limit retries on `decision_model`, and honors provider `response_start_timeout_ms` on streaming chat evaluators. Once `[auto_mode]` escalates a command, `approval_timeout_ms` starts counting immediately even while queued behind another dialog. The same timer starts on custom `[[ask]]` matches when `[auto_mode].enable = true`. Unanswered prompts auto-deny when that timer expires, whereas manual-mode prompts and directory grants wait without it. If the enclosing `exec` call sets `timeoutMs`, that deadline closes every pending prompt early. That applies even to directory grants and `approval_timeout_ms = 0`, and Lofi ignores late replies.

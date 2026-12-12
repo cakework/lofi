@@ -1,41 +1,62 @@
 # lofi API reference
 
-The agent's single tool is `exec`. Inside `exec` code, call async functions on
-the global `lofi` object. Use `await`. Tool results are objects: coercing one
-to a string (template interpolation, `String()`, `+`) throws, so read its fields
-or `JSON.stringify` it. All file paths are resolved against the
-workspace root. Read-only tools also accept absolute paths under registered roots, such as `lofi.tmpDir` and skill directories, and under granted directories. The session temp directory is read and write, so a file tool writes under it without a prompt; a skill directory is read-only. Relative paths that escape the workspace root are rejected. An absolute path outside every allowed root asks the user to grant the project root that holds it: read-only or read and write, covering that root and its subdirectories and remembered across sessions. The project root is the nearest ancestor holding a version-control marker (`.git`, `.jj`, and others) or, failing that, a build manifest such as `Cargo.toml` or `package.json`, so one grant covers the whole checkout. A prompt also offers the requested directory alone, and a path above the home directory is never offered as a root. A write under a read-only grant asks the user to widen it. Use an absolute path to reach a granted directory.
+The agent's single tool is `exec`. Inside `exec`, call async methods on the global `lofi` object with `await`. See `Exec environment` and `Paths and permissions` below for runtime rules, limits, and filesystem grants.
+
+## Exec environment
+
+Execute JavaScript inside an isolated async sandbox via `exec({ code, description, strings?, timeoutMs? })`.
+
+- `code` runs as `(async () => { ... })()`, so top-level `await` and `return` work directly.
+- `description` (required) labels the call in the UI and transcript; values over 200 characters are capped with ` [...truncated]`.
+- `strings` (optional object) populates the frozen global `lofi_strings`, avoiding string-escaping issues for large literal payloads.
+- `print(...)` appends to the `logs` buffer (1 MiB cap) for scratch/progress output; `return` the final decision-relevant value.
+- Tool results are objects with a string-coercion guard: `String(res)`, template interpolation (`${res}`), and `+` throw. Read fields directly or use `JSON.stringify(res)`.
+- Await every foreground `lofi` call. The sandbox drains unawaited promises before exit; rejections or `ok: false` results populate `errors` and fail the `exec`. Use `lofi.jobSpawn` or `lofi.subagentSpawn` for background work.
+
+**Result envelope:** `{ ok, status, value?, logs?, errors?, subagents?, truncated? }`.
+- `status` is `"completed"`, `"failed"` (guest threw, or a drained pending call rejected / returned `ok: false`), `"timed_out"` (enclosing `exec` `timeoutMs` or CPU budget expired), or `"cancelled"` (the run was cancelled).
+- Failed results keep `errors` and `subagents` spend; `logs` are returned unless the guest threw (an uncaught throw returns only the error message).
+- `subagents` is included whenever the `exec` started any subagent (same shape as `lofi.subagentUsage`).
+- `truncated` is set when the serialized `exec` result is clipped at the 200 KiB cap.
+
+**Sandbox limits:** 8 MiB JS heap, 1 MiB stack, 120s CPU budget, 4096 tool calls per `exec`, 1 MiB `print` buffer, 200 KiB serialized result cap, `Error.stackTraceLimit = 0`. JS-to-JSON conversion caps nesting at depth 64 and 10,000 nodes, and serializes `Date` values as RFC 3339 strings.
+
+```ts
+const files = await lofi.ls("src");
+const a = await lofi.read("src/a.ts");
+return { files: files.entries, len: a.content.length };
+```
+
+## Paths and permissions
+
+File tools resolve relative paths against the workspace root and reject relative paths that escape it. Tilde (`~`) is never expanded.
+
+- **Registered roots (no prompt):**
+  - `lofi.tmpDir` — read and write.
+  - Workspace memory file (`lofi.memory().path`) — read and write.
+  - Global `skills_dir` (`<config_dir>/skills/`) and workspace skills (`<root>/.lofi/skills/`) — read-only.
+  - Symlinked skill directories and files — read-only without a grant prompt.
+- **Outside-root grants:** an absolute path outside every allowed root prompts the user to grant the enclosing project root (nearest ancestor with a VCS marker such as `.git`/`.jj`, or a build manifest such as `Cargo.toml`/`package.json`) or the requested directory alone. Paths above the home directory are never offered as a root. Grants start read-only (or read/write), cover the root and its subdirectories, and persist across sessions. Writing under a read-only grant prompts to widen it. Use an absolute path to reach a granted directory.
+- **Symlink safety:** mutating tools (`lofi.write`, `lofi.edit`, `lofi.patch`) reject writing through a leaf symlink.
 
 ## Work handles
 
-Jobs, subagents, and timers share one handle space per session, so a handle
-names exactly one of them. The space seeds itself from the clock in
-microseconds plus random low bits, so two sessions that start at the same
-moment still begin far apart, and the handles sort by when the work started.
-A handle prints in base 36 with no padding and runs thirteen characters,
-such as `2k3f9xwq1m4dq`. Pass one back exactly as it was returned, as a
-string: the digits are base 36. A resumed session keeps the handles its
-transcript lists.
+Jobs, subagents, and timers share one handle space per session, so each handle names exactly one item. Handles seed from the microsecond clock plus random low bits, sort by start time, and format as ~13-character unpadded base-36 strings (e.g. `2k3f9xwq1m4dq`). Pass them back verbatim as strings. Resumed sessions keep handles listed in their transcript.
 
 ## lofi.read(path, opts?)
 
 Read a file as UTF-8 with optional line range, or attach an image.
 
 **Parameters:**
-- `path` (string, required) — a workspace-relative file path, or an absolute path under a registered read root. Tilde (`~`) is not expanded.
-- `opts` (object, optional) — `{ offset?, limit? }`. `offset` is a 1-indexed line to start from (default 1); `limit` selects at most that many source lines. Omit `limit` to read from `offset` to the end before visible-output truncation.
+- `path` (string, required) — workspace-relative path or absolute path under a registered/granted read root. No `~` expansion. 32 MiB file size cap.
+- `opts` (object, optional) — `{ offset?, limit? }`. `offset` is a 1-indexed starting line (default `1`; `0` clamps to `1`; an `offset` past EOF throws). `limit` selects at most that many source lines (`0` returns `""`; omit to read to EOF before truncation).
 
 **Returns (text):** `{ ok, content, start_line, total_lines, truncated, next_offset }`.
-`content` is head-truncated to the configured `[truncate] max_lines` and `max_bytes` values (defaults: 2000 lines and 50 KiB).
-`start_line` is the 1-indexed first line returned. `total_lines` is the file's
-line count. `truncated` is true when more lines remain below either cap.
+Text is decoded with lossy UTF-8 (invalid bytes become U+FFFD) and head-truncated to `[truncate] max_lines` / `max_bytes` (defaults: 2000 lines, 50 KiB). `start_line` is the 1-indexed first returned line, `total_lines` is the file's total line count, and `truncated` is `true` when more lines remain.
 
-`next_offset` is the paging cursor: pass it as `offset` to read the next
-page. It is null when the file is fully read. The cursor always advances; a
-single line larger than `max_bytes` cannot be returned and is skipped. Page
-a whole file with:
+`next_offset` is the paging cursor (`null` when EOF is reached). The cursor always advances; a single line larger than `max_bytes` is skipped. Page a whole file with:
 
-```
+```ts
 let offset = 1;
 while (true) {
     const page = await lofi.read(path, { offset });
@@ -45,22 +66,16 @@ while (true) {
 }
 ```
 
-**Returns (image):** for a path with an image extension (`.png`, `.jpg`,
-`.jpeg`, `.gif`, `.webp`, `.bmp`), returns `{ ok, type: "image", media_type,
-bytes }` instead. Returning that object from `exec` attaches the image to the
-conversation as vision input, so `return await lofi.read(path)` is how you look
-at it. The image path ignores `offset`/`limit`.
+**Returns (image):** for `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, returns `{ ok, type: "image", media_type, bytes }` (ignores `offset`/`limit`; images may be resized or re-encoded to fit model limits). Returning that object from `exec` attaches the image as vision input (`return await lofi.read(path)`). At most 32 pending images are allowed per `exec`; internal `image_token` markers are stripped on `exec` return.
 
 ## lofi.ls(dir?)
 
 List entries under a directory.
 
 **Parameters:**
-- `dir` (string, optional) — a workspace-relative directory or an absolute directory under a registered read root. Empty or `.` means the workspace root.
+- `dir` (string, optional) — workspace-relative directory or absolute directory under a registered/granted read root. Empty or `.` means the workspace root.
 
-**Returns:** `{ ok, entries }` — a sorted array of relative paths. The result
-is always complete: if the directory has more than 50,000 entries the call
-throws (narrow with a more specific `dir`).
+**Returns:** `{ ok, entries }` — sorted array of relative paths. Complete or nothing: throws if the directory has more than 50,000 entries (narrow `dir`).
 
 ## lofi.find(glob, dir?, filtered?)
 
@@ -68,38 +83,27 @@ Recursive glob match.
 
 **Parameters:**
 - `glob` (string, required) — glob pattern.
-- `dir` (string, optional) — a workspace-relative directory or an absolute directory under a registered read root (default: workspace root).
-- `filtered` (boolean, optional, default `true`) — when `true`, files ignored
-  by `.gitignore`/`.ignore` and hidden (dot) files are pruned from the walk,
-  like `rg`/`fd`. Pass `false` to traverse every file.
+- `dir` (string, optional) — workspace-relative directory or absolute directory under a registered/granted read root (default: workspace root).
+- `filtered` (boolean, optional, default `true`) — prunes `.gitignore`/`.ignore` and hidden (dot) files like `rg`/`fd`. Pass `false` to traverse everything.
 
-**Returns:** `{ ok, matches }` — a sorted array of relative paths. The call
-throws if it exceeds 50,000 matches or 65,536 traversed entries (narrow the
-`glob` or `dir`).
+**Returns:** `{ ok, matches }` — sorted array of relative paths. Throws if it exceeds 50,000 matches or 65,536 traversed entries (narrow `glob` or `dir`).
 
 ## lofi.grep(pattern, path?)
 
 Search file contents with a regex.
 
 **Parameters:**
-- `pattern` (string or object, required) — a regex string, or
-  `{ regex, ic?, ctx?, filtered? }` (`ic` = case-insensitive, `ctx` = context
-  lines around each match, `filtered` = prune ignored/hidden files, default
-  `true`).
-- `path` (string, optional) — a workspace-relative file or directory, or an absolute path under a registered read root (default: workspace root).
+- `pattern` (string or object, required) — regex string, or `{ regex, ic?, ctx?, filtered? }` (`ic`: case-insensitive, `ctx`: context lines around each match, `filtered`: prune ignored/hidden files, default `true`).
+- `path` (string, optional) — workspace-relative file/directory or absolute path under a registered/granted read root (default: workspace root).
 
-**Returns:** `{ ok, matches, skipped }`. `matches` is an array of
-`{ file, line, content, matched }` (`matched` is false for context lines).
-`skipped: { oversize, unreadable }` counts files skipped for being over 8 MB
-or unreadable. The call throws if it exceeds 65,536 files traversed, 10,000
-matching/context rows, or 8 MB of total output (narrow the `path` or `regex`).
+**Returns:** `{ ok, matches, skipped }`. `matches` is an array of `{ file, line, content, matched }` (`matched` is `false` for context lines). `skipped: { oversize, unreadable }` counts files skipped for exceeding 8 MiB or being unreadable. Throws if it exceeds 65,536 walked entries (files + dirs), reaches 10,000 matching/context rows (must stay `< 10,000`), or exceeds 8 MiB total output (narrow `path` or `regex`).
 
 ## lofi.write({ path, text })
 
 Write a file, creating parent directories as needed.
 
 **Parameters:**
-- `path` (string, required) — a workspace-relative file path, or an absolute path under a writable root: the session temp directory or a write grant. Tilde (`~`) is not expanded.
+- `path` (string, required) — workspace-relative path or absolute path under a writable root (`lofi.tmpDir`, workspace memory file, or a write grant; outside-root paths prompt for a write grant). No `~` expansion. Rejects leaf symlinks.
 - `text` (string, required) — content to write.
 
 **Returns:** `{ ok, content }` — `content` echoes the text written.
@@ -109,146 +113,76 @@ Write a file, creating parent directories as needed.
 Replace a single occurrence of text in a file.
 
 **Parameters:**
-- `path` (string, required) — file path relative to workspace root.
-- `old` (string, required) — the text to find.
-- `new` (string, required) — the replacement text.
+- `path` (string, required) — workspace-relative path or absolute path under a writable root or write grant (same rules as `lofi.write`, including outside-root grant prompts and leaf symlink rejection). Enforces an 8 MiB file cap.
+- `old` (string, required) — exact text to find.
+- `new` (string, required) — replacement text.
 
-**Returns:** `{ ok, old, new }` — `old`/`new` echo the replaced and replacement
-text. Errors if `old` is absent or appears more than once.
+**Returns:** `{ ok, old, new }` — echoes the replaced and replacement text. Throws if `old` is absent or appears more than once.
 
 ## lofi.patch({ path, patch })
 
-Apply a unified-diff patch to `path`. Use when an edit has several discontiguous
-changes — the hunks locate their targets by context, not by exact string match.
+Edit a file with a unified-diff patch (best for several discontiguous changes).
 
 **Parameters:**
-- `path` (string, required) — file path relative to workspace root.
-- `patch` (string, required) — unified-diff body. `--- a/`/`+++ b/` headers
-  are optional; bare `@@` hunk blocks work. Context lines are prefixed with
-  a space, removals with `-`, additions with `+`. Each hunk must apply in
-  order; a modest context window tolerates line-number drift.
+- `path` (string, required) — workspace-relative path or absolute path under a writable root or write grant (same rules as `lofi.write`, including outside-root grant prompts and leaf symlink rejection). Enforces an 8 MiB file cap.
+- `patch` (string, required) — unified-diff body (`--- a/`/`+++ b/` headers are optional; bare `@@` hunk blocks work). Prefix context lines with space, removals with `-`, additions with `+`. Hunks apply in order; a modest context window tolerates line-number drift.
 
-**Returns:** `{ ok, path, hunks }` — number of hunks applied. Errors if the
-patch is malformed, a hunk's context is not found, or hunks are out of order.
+**Returns:** `{ ok, path, hunks }` — number of hunks applied. Throws if the patch is malformed, a hunk's context is missing, or hunks are out of order.
 
 ## lofi.bash({ cmd, timeoutMs?, steer? })
 
-Run a shell command with `sh -c`, cwd pinned to the workspace root. Stdout and
-stderr are merged.
+Run a shell command with `sh -c`, cwd pinned to the workspace root. Stdout and stderr are merged.
 
 **Parameters:**
-- `cmd` (string, required) — the shell command.
-- `timeoutMs` (number, optional) — timeout in milliseconds (default 120000),
-  clamped to what the exec call has left: its own `timeoutMs` or the run's
-  remaining time, whichever is smaller. A command that would start with no
-  time left is reported as a timeout instead of running.
-- `steer` (boolean, optional) — set `false` to run the command without
-  steering refusals, configured or built-in (default `true`).
+- `cmd` (string, required) — shell command.
+- `timeoutMs` (number, optional, default `120000`) — timeout in milliseconds, clamped to the enclosing `exec`'s remaining `timeoutMs`. Passing `0` (or starting with no `exec` time left) reports an immediate timeout without running.
+- `steer` (boolean, optional, default `true`) — pass `false` to disable steering refusals (policy rules and backgrounding refusals still apply).
 
-**Returns:** `{ ok, output, code, command, directory, signal, duration_ms,
-status }`. `code` is the exit status (null when a signal, a deadline or a
-cancellation ended the command); `signal` is the Unix signal number (null
-unless killed by a signal); `duration_ms` is wall time. `status` follows
-the run's vocabulary: `"completed"`, `"failed"` (a signal death reports
-`failed`, with `signal` naming it), `"timed_out"` when the command's own
-bound or the run's remaining time ended it, or `"cancelled"` when the run
-was cancelled under it. A cut command keeps the output it reached, with
-`<timeout>` or `<cancelled>` marking where it was cut; a command that printed
-nothing reports the marker alone. A command held back before execution reports `"blocked"`, with `ok: false` and no exit code, and its output names the rule or the missing approval. Output is tail-truncated to the configured `[truncate] max_lines` and `max_bytes` values (defaults: 2000 lines and 50 KiB), keeping the end where errors land. When truncated, the full output is saved to a file under `lofi.tmpDir`; the notice names it so you can page through it with `lofi.read(path)`. The child env is
-stripped to a minimal baseline by default; env vars the user approved are
-present but their values are replaced with `[redacted]` in the output.
+**Returns:** `{ ok, output, code, command, directory, signal, duration_ms, status }`.
+- `code` is the exit code (`null` on signal, timeout, cancel, or block); `signal` is the Unix signal number (`null` unless signal-killed); `duration_ms` is wall time.
+- `status` is `"completed"`, `"failed"` (non-zero exit or signal death), `"timed_out"`, `"cancelled"`, or `"blocked"` (`ok: false`, no exit code, `output` names the rule or missing approval).
+- A cut-short command keeps the output reached and appends `\n<timeout>` or `\n<cancelled>` (or reports `<timeout>` / `<cancelled>` alone if nothing was printed).
+- Each pipe stream (stdout, stderr) is capped at 8 MiB during capture. Merged output is tail-truncated to `[truncate] max_lines` / `max_bytes` (defaults: 2000 lines, 50 KiB); when truncated, full output is saved under `lofi.tmpDir` and the notice prints its path for `lofi.read`.
+- Child env is stripped to a minimal baseline; user-approved env vars are passed through and their values are replaced with `[redacted]` in output.
 
-**Steering:** by default the tool refuses a command that is only a sleep
-call, or whose program word is the `claude` or `codex` CLI, before the run.
-Detection inspects the command's leading words only, so a CLI nested later in
-the command (for example after `&&`) is not refused. The refusal
-names the tool to use instead with one example call and the `steer: false`
-opt-out: `lofi.sleep` for a short wait, `notifyAt` to end the turn on a
-long pause (`notifyEvery` for a repeating one), or `lofi.subagent` for an
-agent call. With `steer: false` the command runs without steering. Bare `&`
-backgrounding is always refused with no opt-out: the refusal names
-`jobSpawn`, and `steer: false` drops that suggestion but keeps the refusal.
-Matching uses the parsed command, not a substring: leading `NAME=value`
-words and argv wrappers (`env`, `sudo`, `nice`, ...) are unwrapped, so
-`env claude` is refused like `claude` and `sleep -- 5` is refused like
-`sleep 5`. For the built-in patterns only, a wrapper that takes a shell
-program (`sh -c '...'`) is not matched through. Configured `[[steer]]` rules
-in `policy.toml` are checked first and match like the approval rules: a rule
-that names `git` refuses `git status`, and a rule that matches a built-in
-command replaces that command's hint. A configured match anywhere in the
-command wins, so `claude -p x && git status` reports the `git` rule. Leading
-`NAME=value` words are removed before a steering rule matches, so
-`GIT_PAGER=cat git log` is steered; approval rules keep them. A
-`deny` rule wins over steering. Configured policy rules always apply:
-`steer: false` turns off steering only. Steering is a `bash` tool behavior:
-`jobSpawn` runs its command without steering and still refuses bare `&`,
-dropping the `jobSpawn` suggestion because the caller already uses it.
+**Steering (bash only):**
+- Configured `[[steer]]` rules in `policy.toml` run first and match anywhere in the command after stripping leading `NAME=value` words (replacing matching built-ins). `deny` rules always win over steering.
+- Built-in leading-command steering refuses standalone `sleep` (suggests `lofi.sleep`, `notifyAt`, or `notifyEvery`) and `claude`/`codex` CLIs (suggests `lofi.subagent`). Leading `NAME=value` words and argv wrappers (`env`, `sudo`, `nice`, ...) are unwrapped, but not shell wrappers (`sh -c '...'`).
+- Unconditional backgrounding refusal (no opt-out): bare `&`, `nohup`, `setsid`, and `disown` are always refused. `steer: false` drops the `jobSpawn` suggestion but keeps the refusal.
+- `steer: false` disables steering only; configured policy rules still apply. `jobSpawn` skips steering but keeps the backgrounding refusals.
 
 ## lofi.jobSpawn({ cmd, tty?, cols?, rows?, idleMs?, timeoutMs?, notify?, notifyIntervalMs? })
 
-Start a background shell command without blocking the current turn. The
-command runs `sh -c` from the workspace root in its own process group with
-the same shell policy, stripped environment, and output redaction as
-`lofi.bash`. Returns immediately.
+Start a background shell command without blocking the current turn. Runs `sh -c` from the workspace root in its own process group with the same shell policy (no steering; still refuses `&`, `nohup`, `setsid`, `disown`), stripped env, and output redaction as `lofi.bash`. Returns immediately.
 
-Use the default completion notification instead of polling for the job to
-finish: the notice arrives as a new user message once your turn ends, so end
-the turn rather than sleep or poll. Inspect state and output with `jobStatus`
-and `jobRead`.
+Use the default completion notification instead of polling to wait for a background job to finish: the notice arrives as a new user message once your turn ends, so end the turn rather than sleep or poll. Inspect state and output with `jobStatus` and `jobRead`.
 
 **Parameters:**
-- `cmd` (string, required) — the shell command.
-- `tty` (boolean, optional, default `false`) — run the child on a
-  pseudo-terminal instead of plain pipes. Interactive programs can then be
-  driven with `jobType` and `jobKeyPress`. The child gets its
-  own session and controlling terminal, so Ctrl+C reaches it as SIGINT and
-  `/dev/tty` works.
-- `cols`, `rows` (number, optional, defaults `120`, `40`) — the PTY window size. Each value is clamped to 1–1000. Only meaningful when `tty: true`.
-- `idleMs` (number, optional) — output-idle threshold. Clamped to a 500 ms
-  floor. Defaults to 15000 for tty jobs; non-tty jobs default to no idle
-  detection because silence is normal compute. When the output is unchanged
-  for this long, the job becomes `idle` and queues one idle notice.
-- `timeoutMs` (number, optional) — kill deadline in milliseconds. There is
-  no default of its own: background jobs are the long-running builds and test
-  runs that do not fit a synchronous tool call, so a job runs until it exits,
-  is killed, or the session ends. A job outlives the call that spawned it and
-  is bound by this timeout alone, so `exec({ timeoutMs: 30000 })` does not
-  kill a job it started. On timeout the whole process group is killed and the job
-  ends as `"timed_out"`.
-- `notify` (boolean, optional, default `true`) — master switch for the
-  terminal, idle, and periodic notices. `false` silences the job entirely.
-- `notifyIntervalMs` (number, optional) — turn on periodic progress pings
-  while the job runs. Clamped to a 5000 ms floor. Passing it implies
-  `notify: true`; a separate `jobNotify` call is not needed.
+- `cmd` (string, required) — shell command.
+- `tty` (boolean, optional, default `false`) — run on a pseudo-terminal instead of pipes, with its own session, controlling terminal (`Ctrl+C` delivers SIGINT, `/dev/tty` works), and `TERM=xterm-256color`. Drive with `jobType` and `jobKeyPress`.
+- `cols`, `rows` (number, optional, defaults `120`, `40`) — PTY dimensions, clamped to `1–1000` (`tty: true` only).
+- `idleMs` (number, optional) — output-idle threshold (floor `500` ms; defaults to `15000` for tty jobs, disabled for non-tty). Marks the job `idle` and queues one idle notice after output stops changing for `idleMs`.
+- `timeoutMs` (number, optional, no default; `0` is rejected) — kill deadline in ms. Outlives the spawning `exec` (`exec({ timeoutMs })` does not kill it). On timeout, kills the process group and ends as `"timed_out"`.
+- `notify` (boolean, optional, default `true`) — master switch for terminal, idle, and periodic notices (`false` silences all).
+- `notifyIntervalMs` (number, optional, floor `5000`) — enables periodic progress pings and implies `notify: true`.
 
-**Returns:** `{ ok, id, state, command, directory, pid, timeoutMs,
-logPath, tty, cols, rows, idleMs }`. `state` starts as `"running"`.
-`timeoutMs` is the deadline the job runs under.
-`logPath` names the merged stdout/stderr log under `lofi.tmpDir`; it is a
-read root, so `lofi.read` on it also works. For a tty job the driver copies
-PTY output into this log. The log grows unbounded for the life of the job
-and is removed with the session; page through it with `jobRead` rather than
-reading it whole.
+**Limits:** subagents can run at most 16 concurrent jobs. Sessions retain at most 64 terminal jobs; exceeding 64 evicts the oldest terminal entry and deletes its log file.
+
+**Returns:** `{ ok, id, state, command, directory, pid, timeoutMs, logPath, tty, cols, rows, idleMs }`.
+`state` starts `"running"`. `logPath` is the merged stdout/stderr log under `lofi.tmpDir` (readable via `jobRead` or `lofi.read`; grows unbounded until eviction or session end). A policy refusal returns `{ ok: false, status: "blocked", ... }` naming the rule or missing approval.
 
 ## lofi.jobStatus({ id })
 
 Current state, timestamps, exit status, and limits for a job.
 
-**Returns:** `{ ok, id, state, command, directory, pid, exitCode, signal,
-durationMs, timeoutMs, logPath, notify, notifyIntervalMs,
-notifyChanged, tty, cols, rows, idle, idleMs, idleForMs }`. `state` is
-`"running"`, `"completed"`, `"failed"`, `"cancelled"`, or `"timed_out"`.
-`idle` is true
-once output has been unchanged for `idleMs`; `idleForMs` is how long it has
-been idle. Unknown ids return `{ ok: false, error }`.
+**Returns:** `{ ok, id, state, command, directory, pid, exitCode, signal, durationMs, timeoutMs, logPath, notify, notifyIntervalMs, notifyChanged, tty, cols, rows, idle, idleMs, idleForMs }`.
+`state` is `"running"`, `"completed"`, `"failed"`, `"cancelled"`, or `"timed_out"`. `idle` is `true` once output has been unchanged for `idleMs`; `idleForMs` is elapsed idle time. Unknown ids return `{ ok: false, error }`.
 
 ## lofi.jobList()
 
-List every job this session spawned, newest first. Session-scoped: jobs
-from other sessions are not visible.
+List every job this session spawned, newest first. Session-scoped.
 
-**Returns:** `{ ok, jobs }` where each entry is the same shape as
-`jobStatus`. The list is empty when no jobs have been spawned.
+**Returns:** `{ ok, jobs }` where each entry has the `jobStatus` shape (empty array if none).
 
 ## lofi.jobRead({ id, cursor?, limit? })
 
@@ -256,666 +190,325 @@ Incremental read of a job's merged stdout/stderr log.
 
 **Parameters:**
 - `id` (string, required) — job id from `jobSpawn`.
-- `cursor` (number, optional) — byte offset to resume from (default 0).
-- `limit` (number, optional) — max bytes to return (default and max 65536).
+- `cursor` (number, optional, default `0`) — byte offset to resume from.
+- `limit` (number, optional, default and max `65536`) — max bytes to return.
 
 **Returns:** `{ ok, id, state, cursor, totalBytes, output, done }`.
-`cursor` is the next offset to pass. `output` is redacted. `done` is true
-once the job is terminal.
+`cursor` is the next byte offset to pass; `output` is redacted; `done` is `true` once terminal.
 
 ## lofi.jobScreen({ id })
 
-Read the current visible screen of a tty job after terminal control sequences
-have been applied. Use this to observe a full-screen or interactive program
-before sending more input.
+Read the current visible screen of a tty job after terminal control sequences are applied.
 
 **Parameters:**
 - `id` (string, required) — tty job id from `jobSpawn`.
 
-**Returns:** `{ ok, id, cols, rows, lines }`. `lines` contains one redacted
-string per terminal row with trailing blank cells removed. Plain jobs return
-`{ ok: false, id, error }` because they have no terminal screen.
+**Returns:** `{ ok, id, cols, rows, lines }`. `lines` holds one redacted string per row with trailing blanks stripped. Plain (non-tty) jobs return `{ ok: false, id, error }`.
 
 ## lofi.jobKill({ id, reason? })
 
-Cancel a job: SIGKILL its entire process group (children and grandchildren)
-and mark it `"cancelled"`. Idempotent — killing an already-terminal job is
-a no-op that returns its current status.
+Cancel a job: SIGKILL its entire process group and mark it `"cancelled"`. Idempotent on terminal jobs.
 
-**Returns:** the same shape as `jobStatus`, plus `reason`.
+**Parameters:**
+- `id` (string, required) — job id.
+- `reason` (string, optional, default `"killed by agent"`) — recorded cancellation reason.
+
+**Returns:** `{ ok, id, state, command, directory, pid, exitCode, signal, durationMs, timeoutMs, logPath, notify, notifyIntervalMs, notifyChanged, tty, cols, rows, idle, idleMs, idleForMs, killed, reason }`.
+`killed` is `true` when this call terminated a running job and `false` when the job was already terminal.
 
 ## lofi.jobNotify({ id, enabled?, intervalMs?, changed?, idleMs? })
 
-Configure notifications for a job that did not opt in at spawn. Notices are
-one-line messages the agent injects at the next round boundary (and the UI
-surfaces live).
+Configure notifications for a job (one-line notices injected at round boundaries and surfaced in the UI).
 
 **Parameters:**
-- `id` (string, required) — job id from `jobSpawn`.
-- `enabled` (boolean, optional) — master switch. Defaults to `true` when
-  omitted: calling `jobNotify` at all means "notify me". `enabled: false`
-  silences the job, including the terminal notice.
-- `intervalMs` (number, optional) — turn on periodic progress pings while
-  the job runs. Clamped to a 5000 ms floor. When omitted and the job has no
-  interval yet, enabling sets it to the 30000 ms default.
-- `changed` (boolean, optional, default `true`) — when true, a periodic
-  tick only emits if the log grew since the last tick, so a live-but-silent
-  job stays quiet. `false` emits every tick while running.
-- `idleMs` (number, optional) — output-idle threshold. Clamped to a 500 ms
-  floor.
-
-The terminal transition always queues one notice when `enabled`, regardless
-of how `changed` treated the intermediate ticks.
+- `id` (string, required) — job id.
+- `enabled` (boolean, optional, default `true`) — master switch; `false` silences all notices including terminal.
+- `intervalMs` (number, optional, floor `5000`) — periodic progress interval (defaults to `30000` when omitted and unset).
+- `changed` (boolean, optional, default `true`) — emit periodic ticks only if the log grew; terminal notice always fires when `enabled`.
+- `idleMs` (number, optional, floor `500`) — output-idle threshold.
 
 **Returns:** `{ ok, id, notify, intervalMs, changed, idleMs }`.
 
 ## lofi.jobType({ id, text })
 
-Write literal bytes to a tty job's PTY input. Use this to answer a prompt;
-include a trailing newline or follow it with `jobKeyPress({ key: "Enter" })`.
-Errors with `ok: false` when the job is not a tty job.
+Write literal bytes to a tty job's PTY input. Include a trailing newline or follow with `jobKeyPress({ id, key: "Enter" })`.
 
-`text` is limited to 64 KiB per call.
+**Parameters:**
+- `id` (string, required) — tty job id.
+- `text` (string, required) — bytes to write (max 64 KiB per call).
 
-**Returns:** `{ ok, id, sent }`.
+**Returns:** `{ ok, id, sent }`. An unknown valid-format `id` returns `{ ok: false, error }`. Throws a JS exception if the job is not a tty job, is not running, `text` exceeds 64 KiB, or the PTY input buffer is full.
 
 ## lofi.jobKeyPress({ id, key })
 
-Send one named key to a tty job. `key` accepts the `tu` names: `Enter`,
-`Return`, `Tab`, `Escape`, `Backspace`, `Delete`, `Insert`, `Up`, `Down`,
-`Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Space`, `Ctrl+C`,
-`Ctrl+D`, `Ctrl+Z`, `Ctrl+U`, `Ctrl+L`, `Ctrl+A`, `Ctrl+E`, and `F1`–`F12`.
-Errors with `ok: false` when the key is unknown or the job is not a tty job.
+Send one named key to a tty job.
 
-**Returns:** `{ ok, id, key }`.
+**Parameters:**
+- `id` (string, required) — tty job id.
+- `key` (string, required) — one of `Enter`, `Return`, `Tab`, `Escape` (alias `Esc`), `Backspace`, `Delete`, `Insert`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Space`, `Ctrl+C`, `Ctrl+D`, `Ctrl+Z`, `Ctrl+U`, `Ctrl+L`, `Ctrl+A`, `Ctrl+E`, or `F1`–`F12`.
+
+**Returns:** `{ ok, id, key }`. An unknown valid-format `id` returns `{ ok: false, error }`. Throws a JS exception if the job is not a tty job, is not running, `key` is unknown, or the PTY input buffer is full.
 
 ## lofi.sleep(seconds)
 
-Wait inside the exec for `seconds` seconds (a number; fractions are fine). The
-wait observes run cancellation, so a cancelled turn leaves it at once, and it is
-bounded by the call's own clock: a sleep that would outlast the `exec` deadline
-throws when the budget runs out instead of holding the guest past it. `seconds`
-must be at most 86400 (one day): for a longer pause, schedule a wake-up with
-`notifyAt` and end the turn instead of holding the exec open. Do not sleep to
-wait for a background job: its completion notice arrives as a new user message
-once the turn ends.
+Wait inside `exec` for `seconds` seconds (fractions allowed). Observes run cancellation and the enclosing `exec` deadline. For pauses over `86400` s (1 day), use `notifyAt` and end the turn. Do not sleep to wait for a background job — rely on its completion notice instead.
 
 **Parameters:**
-- `seconds` (number, required) — how long to wait, in seconds. `0` resolves
-  at once.
+- `seconds` (number, required) — non-negative wait duration up to `86400`; `0` resolves at once.
 
-**Returns:** `{ ok }`. Throws when `seconds` is not a non-negative number
-within the cap, when the run is cancelled mid-wait, or when the call's time runs
-out first.
+**Returns:** `{ ok, note? }`. Includes `note` when notifying background jobs are currently running. Throws on invalid `seconds`, run cancellation, or `exec` timeout.
 
 ## lofi.notifyAt(at, message?)
 
-Queue a one-shot wake-up notice for the session. When `at` passes, the host
-delivers the notice as a notice prompt — the same path a finished background
-job's notice takes — so the agent wakes to it whether or not it is mid-turn.
-An `at` in the past fires on the next host poll. A wake-up is session-scoped,
-not call-scoped: it outlives the call that scheduled it, which has already
-returned `ok`.
-
-The session records its pending timers, so a resume after a restart re-arms
-them: one whose time passed while lofi was down fires once on the next poll.
-Only a changed set is recorded, not each fire, so a repeating timer can deliver
-one extra notice after a restart even if it already fired before it. A `/new`
-session drops pending timers.
+Queue a one-shot session-scoped wake-up notice delivered as a notice prompt when `at` passes (even mid-turn; past timestamps fire on the next poll). Persists across restarts; `/new` drops pending timers.
 
 **Parameters:**
-- `at` (string, required) — an RFC 3339 timestamp with a timezone offset,
-  e.g. `2026-01-01T09:00:00+00:00` or `2026-01-01T09:00:00Z`.
-- `message` (string, optional) — carried in the notice as
-  `notifyAt fired: <message>`. Without one the notice reads `notifyAt fired`.
-  Limited to 500 characters.
+- `at` (string, required) — RFC 3339 timestamp with timezone offset, e.g. `2026-01-01T09:00:00Z`, `2026-01-01T09:00:00+00:00`, or colon-free offsets like `+0900`.
+- `message` (string, optional, max 500 chars) — delivered as `notifyAt fired: <message>` (or `notifyAt fired`).
 
-**Returns:** `{ ok, id, at, message }`. `id` is the timer's handle. Throws
-when `at` is not a parseable RFC 3339 timestamp or `message` is not a string
-within the limit.
+**Returns:** `{ ok, id, at, message }`. Subagents are capped at 16 pending timers (returns `{ ok: false, error }` at cap). Throws if `at` is not parseable or `message` is invalid.
 
 ## lofi.notifyEvery(every, message?)
 
-Like `notifyAt`, but re-armed: the first notice comes one `every` duration
-from now and each interval after it. A host that polls late gets one notice
-per elapsed window, never a burst of the missed ones. Each fire stands on its
-own, so the fires a session ends before are the ones dropped.
+Queue a repeating session-scoped wake-up notice. First fire is one `every` from now; late polls emit at most one notice per elapsed window (never a burst). Persists across restarts (may deliver one extra notice after a restart because only set changes are recorded).
 
 **Parameters:**
-- `every` (string, required) — a duration like `5m`, `1h30m`, or `500ms`.
-  Every segment carries a unit: `ms`, `s`, `m`, `h`, or `d`. At least 1s.
-- `message` (string, optional) — carried in each notice as
-  `notifyEvery fired: <message>`. Without one the notice reads
-  `notifyEvery fired`. Limited to 500 characters.
+- `every` (string, required) — duration at least `1s`, with a unit on every segment (`ms`, `s`, `m`, `h`, `d`), e.g. `5m` or `1h30m`.
+- `message` (string, optional, max 500 chars) — delivered as `notifyEvery fired: <message>` (or `notifyEvery fired`).
 
-**Returns:** `{ ok, id, every, message }`. `id` is the timer's handle. Throws
-when `every` is not a parseable duration at least 1s, or `message` is not a
-string within the limit.
+**Returns:** `{ ok, id, every, message }`. Subagents are capped at 16 pending timers (returns `{ ok: false, error }` at cap). Throws if `every` is unparseable or under `1s`, or if `message` is invalid.
 
 ## lofi.notifyCancel()
 
-Drop every pending `notifyAt` and `notifyEvery` of this caller. A subagent
-cancels its own timers, not the session's.
+Drop every pending `notifyAt` and `notifyEvery` timer of this caller. Subagents cancel only their own timers.
 
-**Returns:** `{ ok, cancelled }` with the number of timers dropped.
+**Returns:** `{ ok, cancelled }` — count of timers dropped.
 
 ## lofi.tmpDir
 
-A string property: the absolute path to the per-session tmp directory backing
-`lofi.bash` full-output logs. This directory is read and write: the file tools
-reach files under it without a prompt, and `lofi.write` can put a scratch file
-there.
+String property: absolute path to the per-session read/write tmp directory used for `lofi.bash`/`lofi.jobSpawn` full-output logs and agent scratch files. Accessible by file tools without a grant prompt.
 
 ## lofi.memory()
 
-Read the workspace memory: a small state file shared by every session opened
-in the same workspace, injected into each compaction handoff.
+Read the workspace memory file shared across all sessions in this workspace and injected into compaction handoffs.
 
-**Returns:** an object with `path` (string) — the absolute location of the
-memory file — and `text` (string) — its current content, an empty string
-when no memory exists. Update the file with the normal tools
-(`lofi.write`, `lofi.edit`, `lofi.patch`): the path is a registered
-root they accept for read and write without approval. Rewrite the whole file
-rather than appending, and keep it within 3000 characters — a compaction
-clips the file at that limit. Keep session-specific progress in the
-conversation; the memory carries state every session in the workspace needs.
+**Returns:** `{ path, text }` (no `ok` field; throws if workspace memory is unavailable). `path` is the absolute file path (a read/write registered root); `text` is its content or `""`. Update via `lofi.write`/`edit`/`patch` — prefer rewriting the whole file and keep it under 3000 characters (compaction clips at 3000).
 
 ## lofi.recall({ query?, scope?, page?, expand? })
 
-Search the full session transcript (including messages a compaction folded
-away) and return rendered matches as text.
+Search or browse the full session transcript (including compacted history) and return rendered text. Calling `lofi.recall()` with no arguments browses the most recent entries.
 
 **Parameters:**
-- `query` (string, optional) — a regex or multi-word BM25 query. Omit to
-  browse the most recent entries.
-- `scope` (string, optional) — `"lineage"` (default, active branch), `"all"` (whole session), or `"compaction:N"` / `"compaction:latest"` (within one compaction's summarized range). `"latest"` is a short form for `"compaction:latest"`.
-- `page` (number, optional) — 1-based page number.
-- `expand` (array, optional) — indices of entries to return with full
-  untruncated content.
+- `query` (string, optional) — regex or multi-word BM25 query (returns up to 50 matches, `MAX_SEARCH_RESULTS = 50`). Omit to browse recent entries (`DEFAULT_RECENT = 25`).
+- `scope` (string, optional) — `"lineage"` (default, active branch), `"all"` (whole session), `"latest"` (most recent compaction's summarized range), or `"compaction:N"` (0-based integer compaction index; `"compaction:latest"` is not valid).
+- `page` (number, optional) — 1-based page number (`PAGE_SIZE = 5` entries per page, max `MAX_PAGES = 5` pages).
+- `expand` (array of number, optional) — entry indices to return with full untruncated content; works with or without `query`.
 
-**Returns:** `{ text, status }`.
+**Returns:** `{ text, status }`. Returns `{ text, status: "unavailable" }` when there is no active session.
 
 ## lofi.result(eventId)
 
-Recover the original retained content of a tool result or tool call that
-compaction elided. Pathological legacy values above the current result limit are
-bounded during recovery.
+Recover the retained content of a tool result or tool call elided by compaction. Legacy values above the current result limit are bounded on recovery.
 
 **Parameters:**
-- `eventId` (string, required) — the event id shown in a cleared stub (`[id]`).
+- `eventId` (string, required) — event id from a cleared stub (`[id]`).
 
-**Returns:** `string` — the raw content (a tool result's output text, or a
-tool call's input JSON). Cheap and on-demand.
+**Returns:** `string` — raw tool output text or tool-call input JSON. Returns a diagnostic string rather than throwing if the id is missing or unavailable.
 
 ## lofi.subagent({ prompt, id?, model?, thinking?, system?, timeout_ms?, idle_ms?, output_limit?, token_budget? })
 
-Delegate a task to a foreground subagent: a fresh agent run in its own
-context window. Only the final result crosses back into this exec, so use
-it for work whose intermediate output you do not need (broad searches,
-log reads, mechanical edits).
+Delegate a task to a foreground subagent in its own context window; only the final result crosses back.
 
 **Parameters:**
-- `prompt` (string, required) — the task for the subagent.
-- `id` (string, optional) — resume a previous subagent run, continuing its
-  context with this prompt. `model`, `thinking`, and `system` are rejected
-  on resume; `idle_ms`, `timeout_ms`, `output_limit`, and `token_budget`
-  still apply.
-  A resumed run keeps the model and service tier it first ran with while
-  that model and tier are still available; otherwise it uses the session
-  model.
-- `model` (string, optional) — model query (e.g. `anthropic/claude-haiku-4.5`)
-  overriding the session model. List choices with `lofi.models()`. On a
-  CLI backend, name its configured `model`, one of its `models`, or
-  `default`, which leaves the CLI's own default model. The run keeps the
-  session service tier when it is not `auto` and the new model declares it
-  (see `service_tiers` in `lofi.models()`); otherwise the normal default
-  order applies (model, provider, then the configured `[agent]` tier). A
-  `@tier` suffix in `model` always wins. On a CLI backend the parent's
-  thinking level carries over only when that backend runs it; otherwise the
-  child starts with no effort flag.
-- `thinking` (string, optional) — a level the target model declares, for
-  example `off`, `low`, `medium`, `high`, `xhigh`, or `max` on a CLI
-  backend. A level the target does not accept fails the run. It always wins
-  over the parent's level, so `off` runs the child with no thinking.
+- `prompt` (string, required) — task prompt.
+- `id` (string, optional) — resume a previous run, continuing its history. Rejects `model`, `thinking`, and `system`; keeps the original model and service tier if still available (else session model). `timeout_ms`, `idle_ms`, `output_limit`, and `token_budget` still apply.
+- `model` (string, optional) — qualified query from `lofi.models()` (e.g. `anthropic/claude-haiku-4.5`); on a CLI backend, its configured `model`, one of `models`, or `default`. Keeps the session service tier when non-`auto` and declared by the target model; `@tier` suffix always wins. CLI backends inherit parent thinking only when supported.
+- `thinking` (string, optional) — model-declared level (e.g. `off`, `low`, `medium`, `high`, `xhigh`, `max`); unsupported levels fail. Always overrides parent thinking.
 - `system` (string, optional) — system prompt override.
-- `timeout_ms` (number, optional) — hard cap on the run, unset by
-  default: a run ends when it goes quiet for `idle_ms`, not when a clock
-  runs out, so long-horizon work is not cut for being long. Set it only
-  when the caller has to bound the run. Only the wrap-up below may run past
-  it, and by at most `min(60_000, timeout_ms)` plus up to 10 s while the
-  stopped turn and its summary wind down. A run that reaches it keeps the
-  history it reached, so `stopped` names the deadline that stopped it; a
-  wrap-up that answers settles `completed`, and one that crosses the token
-  budget settles `failed` with how to resume: by `id` when the run kept
-  work, or that a resume would start over. Commands and background jobs the
-  run starts are bounded by the timeout each call sets and by nothing else.
-  A foreground child cannot outlive the call that awaits it, so its own
-  `timeout_ms` is cut to what that call has left, and one that sets none takes
-  what is left; a child the call cut reports `requestedTimeoutMs` with the
-  value the caller set. A child cut by its caller's clock is cancelled where it
-  stands instead: that clock ends the call the child was awaited in, so
-  neither the wrap-up nor the child's spend reaches the caller, which reads
-  the spend with `lofi.subagentUsage`. For work that may outlive one call,
-  start it with `lofi.subagentSpawn` and take the result with
-  `lofi.subagentWait`, whose wait timeout never cancels the run.
-- `idle_ms` (number, optional) — how long the run may go without an event
-  before it is stopped, default 300_000; zero is rejected. Every text
-  delta, tool start and tool end resets it, so a long run is not cut for
-  being long. So is a tool call in flight, which emits nothing until it
-  ends, and a run waiting on a confirmation prompt it raised: that clock
-  pauses until the user answers and restarts from there. Only `timeout_ms` stops such a run:
-  one stopped while a prompt was open settles `blocked` naming the command
-  it waited on, and one stopped inside a tool call wraps up like any other.
-  A run's own `notifyAt` and `notifyEvery` timers are not a wake-up: the
-  child reads their notices at its next turn, so they cannot end a wait or
-  reset this clock. Killing a run, or replacing the session, drops the
-  timers it armed along with its jobs.
-- A run either deadline stops is asked to wrap up: one short turn returns
-  what it reached, and the run settles `completed` with that summary. It
-  keeps `timed_out` only when that wrap-up fails, or `blocked` when a
-  prompt was still open. Such a run reports `stopped: "idle" | "cap"`
-  (which deadline fired), and `rounds`, `elapsed_ms`, `cap_ms` when it had
-  a cap, and `last_tool` describe the work before that wrap-up, not the
-  summary turn.
-- `output_limit` (number, optional) — cap on the returned result bytes.
-- `token_budget` (number, optional) — total token budget, counting every
-  token category the provider reports (input, output, cache). The run is
-  cancelled and fails once its spend crosses the budget; like a timeout, it
-  keeps the history it reached, and its error names the resuming `id` or
-  says that nothing was kept.
+- `timeout_ms` (number, optional, unset by default) — hard wall cap. For foreground `lofi.subagent`, clamped to the enclosing `exec`'s remaining `timeoutMs` (`requestedTimeoutMs` records the caller's value when clamped); if the `exec` clock cuts the child, it is cancelled immediately without wrap-up and spend is read via `lofi.subagentUsage`. On its own `timeout_ms`, allows one wrap-up turn (up to `min(60_000, timeout_ms)` + 10s wind-down). Child commands and jobs follow their own timeouts only. For work outliving one `exec`, use `subagentSpawn` + `subagentWait`.
+- `idle_ms` (number, optional, default `300_000`, `0` rejected) — inactivity deadline reset on text deltas and tool start/end, paused while a tool call or confirmation prompt is in flight (only `timeout_ms` stops those). Child `notifyAt`/`notifyEvery` timers do not wake or reset idle; killing the run or replacing the session drops child timers and jobs.
+- `output_limit` (number, optional, default `32768` bytes) — cap on returned `result` bytes. Retained result/error is capped at 32768 bytes regardless of `output_limit`.
+- `token_budget` (number, optional) — total token cap across input, output, and cache; cancels and fails when crossed, keeping history for resume.
 
-**Returns:** `{ ok, id, status, result?, error?, session_id?, truncated?, full_bytes?, usage?, rounds?, elapsed_ms?, last_tool?, stopped? }`.
-`status` is one of `completed`, `failed`, `cancelled`, `timed_out`,
-`blocked` —
-`running` when a resume targets a run that is still active, or
-`unavailable` when the sandbox has no subagent support. Keep the `id` to
-resume the run later; `/new` or capacity eviction invalidates it. Entries
-survive a process restart when the session persists: at the start of the
-next turn the registry rehydrates from this session's transcripts, and a
-resume with the same `id` replays the stored history. A run whose
-transcript has no settle marker — the process exited mid-run — comes back
-as `cancelled` with the error "lofi exited before the run settled".
-`session_id` is the id of the persisted transcript, present unless the
-session does not persist; the transcript stays on disk even after the `id`
-is evicted. When `result` was cut to fit `output_limit`, `truncated` is
-`true` and `full_bytes` holds the full length. The retained result and
-error are capped at 32768 bytes regardless of `output_limit`, so a status
-or wait after the fact may report a shorter, marked-truncated text than
-the original return. `usage` reports the run's token totals and cost when
-the provider reported them; `rounds` counts the model rounds the run
-finished, `elapsed_ms` its wall time, and `last_tool` the tool it called
-last, so a stopped run says where it stopped; `stopped` names the deadline
-(`idle` or `cap`) for a run a deadline stopped, including one that
-answered its wrap-up and settled `completed`. A run whose prompt is still
-open when the cap lands settles `blocked` with `stopped` saying `cap`: the
-answer was still owed, so the report names the command it waited on instead
-of summarizing work it never did. A stopped run keeps the history it reached,
-so a resume continues that work instead of rerunning it, and its `error`
-says so with the `id` to pass back; a run that kept nothing says that
-instead, so the hint never promises work that does not exist. A tool call
-the run left without a result is closed with an interrupted result, so no
-request carries half a call. Argument problems — a missing `prompt`, an empty
-or unknown `id`, a bad override, a value with the wrong type — resolve
-with `ok: false` and `status: "failed"` instead of throwing.
+**Deadlines & wrap-up:** when `idle_ms` or `timeout_ms` fires, the run gets one short wrap-up turn and settles `completed` with `stopped: "idle" | "cap"` (`rounds`, `elapsed_ms`, `cap_ms`, and `last_tool` describe pre-wrap-up work). It settles `timed_out` if wrap-up fails, `failed` if wrap-up crosses `token_budget`, or `blocked` (with `stopped: "cap"`) if a confirmation prompt was open when `timeout_ms` fired. Stopped, killed, and budget-capped runs keep their history (closing any in-flight tool call as interrupted) and report the resuming `id` (or state that nothing was kept).
 
-Subagents run with the session's shell policy and truncation config; they
-cannot spawn further subagents. They write transcripts unless the session
-does not persist (`--no-session`, print mode). Each session keeps at most
-64 subagent entries; past that, spawning evicts a finished entry, and it
-fails while 64 runs are still active.
+**Returns:** `{ ok, id, status, model, result?, error?, session_id?, truncated?, full_bytes?, usage?, rounds?, elapsed_ms?, last_tool?, stopped?, cap_ms?, requestedTimeoutMs? }`.
+`status` is `completed`, `failed`, `cancelled`, `timed_out`, `blocked`, `running` (resuming an active run), or `unavailable`. `truncated` and `full_bytes` appear when `result` was cut to `output_limit`. Argument errors resolve with `{ ok: false, status: "failed", error }` instead of throwing.
+
+**Limits & persistence:** max **8** concurrently running subagents (`MAX_RUNNING = 8`) and **64** retained entries (`MAX_ENTRIES = 64`; evicts oldest finished entry past 64). Runs inherit session shell policy and truncation config and persist transcripts (unless `--no-session` or print mode); restarts rehydrate entries (unsettled transcripts return `cancelled` with `"lofi exited before the run settled"`). Child subagents keep `subagentMailboxSend`/`Receive`/`List`, while all other `subagent*` ops and `lofi.models()` return `{ ok: false, status: "unavailable", error }`.
 
 ## lofi.subagentSpawn({ prompt, id?, model?, thinking?, system?, timeout_ms?, idle_ms?, token_budget? })
 
-Start a background subagent and return immediately. The run survives the
-end of this exec; unlike `lofi.subagent`, cancelling the exec does not
-cancel the run, and neither does the calling call's own `timeoutMs`. Take
-the result later with `lofi.subagentWait`. Only `timeout_ms` and
-`idle_ms` bound it; pass neither and it runs until it settles.
+Start a background subagent and return immediately. Survives `exec` end, cancellation, and `exec` `timeoutMs`; bounded only by its own `timeout_ms` and `idle_ms`. Collect results with `lofi.subagentWait`.
 
-**Parameters:** same as `lofi.subagent`, except `output_limit`, which
-only a foreground call takes. `id` resumes that run in the background, so
-a run stopped at its deadline continues without a foreground call that
-would die with its exec.
+**Parameters:** same as `lofi.subagent` except `output_limit`. `id` resumes a stopped run in the background. Subject to the 8-running / 64-entry caps.
 
-**Returns:** `{ ok, id, status, session_id? }`. `status` is `running` on
-success, `failed` with an `error` on rejection (concurrency cap, bad
-override, unknown argument problem), and `running` with `ok: false` when
-an `id` names a run that has not ended. Keep the `id`: it is the handle for
-`subagentStatus`, `subagentWait`, `subagentRead`, `subagentKill`, and
-`subagentNotify`.
+**Returns:** `{ ok, id, status, session_id? }`. `status` is `running` on success, `failed` with `error` on rejection, or `running` with `ok: false` when resuming an active run.
 
 ## lofi.subagentStatus({ id })
 
 Report one subagent run's state.
 
 **Parameters:**
-- `id` (string, required) — the run id from `subagentSpawn` or `subagent`.
+- `id` (string, required) — run id from `subagentSpawn` or `subagent`.
 
-**Returns:** `{ ok, id, status, session_id?, usage?, error?, rounds?, elapsed_ms?, last_tool?, stopped?, cap_ms?, requestedTimeoutMs? }`. `status` is
-`running`, `completed`, `failed`, `cancelled`, `timed_out`, or
-`blocked`; `error` is set for every status but `completed` and
-`running`, and a run that settled in this
-process carries `rounds`, `elapsed_ms` and `last_tool` (a rehydrated entry
-keeps only the settle marker). `stopped` names the deadline that stopped
-the run (`idle` or `cap`), and survives a restart. `cap_ms` is the
-`timeout_ms` the run was given, and `requestedTimeoutMs` the value the caller
-set when the call that awaited it cut it shorter. Unknown ids resolve
-with `ok: false`.
+**Returns:** `{ ok, id, status, session_id?, usage?, error?, rounds?, elapsed_ms?, last_tool?, stopped?, cap_ms?, requestedTimeoutMs?, note? }`.
+`status` is `running`, `completed`, `failed`, `cancelled`, `timed_out`, or `blocked`. `error` is set for every status except `completed` and `running`. In-process settled runs carry `rounds`, `elapsed_ms`, and `last_tool` (rehydrated entries keep only the settle marker and `stopped`). Unknown ids resolve with `ok: false`.
 
 ## lofi.subagentList({ state?, limit?, cursor? })
 
 List this session's subagent runs, oldest first.
 
 **Parameters:**
-- `state` (string, optional) — `running` or `terminal`; omit for all.
-- `limit` (number, optional) — page size, default 20, maximum 100.
-- `cursor` (string, optional) — opaque page cursor from a previous call.
+- `state` (string, optional) — `"running"` or `"terminal"`; omit for all.
+- `limit` (number, optional, default `20`, max `100`) — page size.
+- `cursor` (string, optional) — opaque cursor from a previous call.
 
-**Returns:** `{ ok, entries: [{ id, status, session_id? }], cursor? }`.
-`cursor` is present while more entries remain.
+**Returns:** `{ ok, entries: [{ id, status, session_id? }], cursor?, note? }`. `cursor` is present while more entries remain.
 
 ## lofi.subagentUsage({ ids? })
 
-Fold the spend of this session's subagent runs into one record, so a
-fan-out reports a total instead of summing child usage by hand.
+Fold token spend and cost across this session's subagent runs into one total.
 
 **Parameters:**
-- `ids` (array of string, optional) — fold only these runs. Omit it to
-  fold every run of the session. An id no entry holds is listed in
-  `missing` rather than failing the call: a rehydrated session restores
-  only some of its runs, and an id from another session is unknown here.
-  An evicted run stays priced by id until the exec that spawned it ends;
-  after that, and for a run started with `lofi.subagent`, a fold with
-  `ids` lists it in `missing`. A fold without `ids` always counts it, and
-  a fold never removes a record.
+- `ids` (array of string, optional) — runs to fold; omit to fold all session runs. Unknown or non-restored ids are listed in `missing` rather than failing. Evicted runs stay priced by `id` until the spawning `exec` ends (always counted when `ids` is omitted).
 
-**Returns:** `{ ok, runs, input_tokens, output_tokens, cache_read_tokens,
-cache_write_tokens, cost, missing? }`. `runs` counts the runs that
-reported usage; a run whose provider never reported it contributes
-nothing. An entry folds every run of its child session: a resume adds to
-the spend the entry reports instead of replacing it, so a resumed child
-names what the child spent across its runs. A run still in flight reports
-what the child has spent through it. A restart prices a child only when
-its transcript ends with a settled run: after a resume that never
-settled, the child shows no spend, earlier runs included. Each run's own
-`usage` in its result stays available for debugging.
-
-The same fold arrives without a call: an exec result carries `subagents`
-with these fields when the program it ran started any child, describing
-the children that exec call started. A rejected resume started nothing, so
-it adds nothing; a program that threw after its children spent money keeps
-the fold in its failed result. A foreground child that was billed and then
-failed, timed out, or stopped at its budget is in the fold too. A child the
-cancel of the exec interrupts is not: read it with `lofi.subagentUsage`.
+**Returns:** `{ ok, runs, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost, missing? }`.
+`runs` counts runs that reported usage. Resumes accumulate into the entry's total; in-flight runs report spend so far; after a restart, spend is restored only if the child transcript ends with a settled run. Every `exec` that starts a subagent also attaches this fold as `subagents` on the `exec` result (excluding children cancelled by an `exec` cancel — read those here).
 
 ## lofi.subagentWait({ id, timeout_ms? })
 
-Wait for a background subagent to reach a terminal state. A wait timeout
-never cancels the run: the run keeps going and can be awaited again.
+Wait for a background subagent to reach a terminal state. A wait timeout never cancels the run.
 
 **Parameters:**
-- `id` (string, required) — the run id.
-- `timeout_ms` (number, optional) — wait limit. Without one the wait ends
-  when the run settles: at its idle deadline, at its cap, or when it is
-  killed. A wait that expired at a constant of its own would report a run
-  that is still working as if it had timed out. A run with no cap, inside a
-  call that reports nothing until it ends, has no deadline running, so such
-  a wait can last as long as that call: pass `timeout_ms` to poll instead
-  of blocking. A cap keeps counting through that call, so a capped run still
-  ends it.
+- `id` (string, required) — run id.
+- `timeout_ms` (number, optional) — wait limit, clamped to the enclosing `exec`'s remaining `timeoutMs`. Without one, waits until the run settles (or the `exec` ends); pass `timeout_ms` to poll an uncapped run that is inside a long tool call.
 
-**Returns:** the same shape as `lofi.subagent` once the run is terminal, and
-`{ ok, id, status: "running" }` when the wait hit the `timeout_ms` it was
-given; the run keeps going and can be awaited again.
+**Returns:** `{ ok, id, status, model, result?, error?, session_id?, truncated?, full_bytes?, usage?, rounds?, elapsed_ms?, last_tool?, stopped?, cap_ms?, requestedTimeoutMs? }`.
+Returns the same shape as `lofi.subagent` once terminal, or `{ ok, id, status: "running" }` if the wait hit `timeout_ms` (the run keeps going and can be awaited again).
 
 ## lofi.subagentRead({ id, cursor?, limit?, types? })
 
-Read a run's events incrementally. Events are sequence-numbered; the cursor
-is the next sequence number.
+Read a run's sequence-numbered events incrementally.
 
 **Parameters:**
-- `id` (string, required) — the run id.
-- `cursor` (number, optional) — sequence number to start from, default 0.
-- `limit` (number, optional) — page size, default 50, maximum 200.
-- `types` (array of string, optional) — event types to include; the cursor
-  still advances over filtered-out events.
+- `id` (string, required) — run id.
+- `cursor` (number, optional) — starting sequence number. Omit to start from `0`; when provided, must be a positive integer (explicit `0` is rejected).
+- `limit` (number, optional, default `50`, max `200`) — page size.
+- `types` (array of string, optional) — event types to include (cursor still advances past filtered events).
 
-**Returns:** `{ ok, id, events: [{ seq, type, ... }], cursor, dropped,
-done }`. Event `type` is one of `prompt`, `text`, `tool_start`, `tool_end`,
-`usage`, `state`. `dropped` counts events that fell out of the retained
-buffer before `cursor` (the buffer is bounded); `done` is true when the run
-is terminal and all retained events are read. The final `state` event
-carries the terminal status. The buffer lives until the run's entry is
-evicted; afterwards use the transcript (`session_id`) instead.
+**Returns:** `{ ok, id, events: [{ seq, type, ... }], cursor, dropped, done }`.
+Event `type` is `prompt`, `text`, `tool_start`, `tool_end`, `usage`, `state`, or `compaction` (`{ seq, type: "compaction", summarized, kept }`). The retained buffer holds up to 512 events with an 8 KiB per-event text cap; `dropped` counts events evicted before `cursor`. `done` is `true` when terminal and all retained events have been read. After entry eviction, use the transcript (`session_id`).
 
 ## lofi.subagentKill({ id, reason? })
 
-Cancel a running subagent and the jobs it spawned. Idempotent: killing a
-terminal run returns its current status. A killed run keeps the history it
-reached, so a later resume continues from it instead of starting over.
+Cancel a running subagent along with its jobs and timers. Idempotent on terminal runs; preserves history for resume.
 
 **Parameters:**
-- `id` (string, required) — the run id.
-- `reason` (string, optional) — recorded in the run's terminal `state`
-  event.
+- `id` (string, required) — run id.
+- `reason` (string, optional) — recorded in the terminal `state` event.
 
 **Returns:** `{ ok, id, status }`.
 
 ## lofi.subagentNotify({ id, interval_ms?, enabled? })
 
-Configure host notices for a run. Runs started with `subagentSpawn`
-publish a terminal notice (status and short summary) by default;
-foreground `subagent` runs return their outcome directly and publish
-nothing. This toggles the notice or adds periodic progress notices.
+Configure host notices for a run. `subagentSpawn` publishes a terminal notice by default; foreground `subagent` runs publish nothing.
 
 **Parameters:**
-- `id` (string, required) — the run id.
-- `interval_ms` (number, optional) — periodic notice interval, minimum
-  5_000.
-- `enabled` (boolean, optional) — set `false` to silence the terminal
-  and progress notices for this run. A message the run sends to `parent`
-  still wakes the session when the parent inbox was empty, because asking
-  for an answer is the point of the message.
+- `id` (string, required) — run id.
+- `interval_ms` (number, optional, min `5_000`) — periodic progress notice interval.
+- `enabled` (boolean, optional) — `false` silences terminal and progress notices (a mailbox message to `parent` still wakes the session when the parent inbox transitions from empty to non-empty).
 
 **Returns:** `{ ok, id }`.
 
 ## lofi.subagentMailboxSend({ to, body, reply_to?, key? })
 
-Send one message to the parent or to a run. A subagent may address only
-`parent`; the session addresses a live run id. The sender is taken from
-the caller's capability, never from the arguments, so a subagent cannot
-address a sibling.
+Send a message to `parent` (from a subagent) or to a live run id (from the session). Available to both the session and child subagents; sender identity comes from caller capability, so subagents cannot address siblings.
 
 **Parameters:**
-- `to` (string, required) — `parent` from a subagent, or a live run id
-  from the session.
-- `body` (string, required) — the message, at most 8 KiB.
-- `reply_to` (number, optional) — the `seq` of the message being answered.
-- `key` (string, optional) — idempotency key. A retry with the same key
-  returns the original `seq` with `duplicate: true`. The same key with
-  different content is a conflict.
+- `to` (string, required) — `"parent"` from a subagent, or a live run id from the session.
+- `body` (string, required) — message body, max 8 KiB. Inbox capacity is 64 messages (`QUEUE_CAP = 64`).
+- `reply_to` (number, optional) — `seq` of the message being answered.
+- `key` (string, optional) — idempotency key. Retrying with the same key and content returns `{ ok: true, seq, duplicate: true }` (even if the recipient ended since); same key with different content returns `status: "conflict"`.
 
-**Returns:** `{ ok, seq, to }`, or `{ ok: false, status, error }` with
-`status` one of `failed`, `forbidden`, `sender_ended`,
-`unknown_recipient`, `recipient_ended`, `full`, `conflict`,
-`too_large`, `persist_failed`. `sender_ended` means the caller's own run
-has ended, so it may no longer write. A repeat of `key` returns the first
-`seq` with `duplicate: true`, even when the recipient has ended since.
+**Returns:** `{ ok, seq, to }` (duplicate: `{ ok: true, seq, duplicate: true }`), or `{ ok: false, status, error }` where `status` is `failed`, `forbidden`, `sender_ended`, `unknown_recipient`, `recipient_ended`, `full`, `conflict`, `too_large`, or `persist_failed`.
 
-A message to `parent` wakes the session: it stores one notice prompt
-naming the oldest sender, and the session reads the mail with
-`lofi.subagentMailboxReceive`. The wake fires when the parent inbox goes
-from empty to non-empty, so ten messages from three children cost one
-wake. Only a `receive` that empties the parent inbox arms the next wake:
-`lofi.subagentMailboxList`, a partial `receive`, and a turn the user
-cancels all leave the inbox nonempty, and then no new message wakes the
-session until the inbox is drained. The notice carries no body. A wake
-never interrupts a running turn: the session finishes its work first, then
-starts the turn unless the inbox is already empty. A session that stays in
-`lofi.subagentMailboxReceive` needs no wake, because the wait takes the
-message directly. Mail that a restart replays into the parent inbox wakes
-once, after the session's next turn, unless that turn reads the inbox.
-
-The wake reaches a host that subscribes to notices, which the TUI does.
-Print mode does not subscribe, so it reads the inbox when it next runs.
+**Parent wake rules:** sending to `parent` queues one bodyless wake notice (naming the oldest sender) only when the parent inbox transitions from empty to non-empty. Only a `subagentMailboxReceive` that drains the inbox re-arms the next wake (`List`, partial `Receive`, or a cancelled turn leave it disarmed). Wakes never interrupt an active turn; an active `Receive` wait takes messages directly. Replayed mail after a restart wakes once after the next turn unless already read. Wakes reach notice-subscribing hosts (TUI, not print mode).
 
 ## lofi.subagentMailboxReceive({ limit?, wait_ms? })
 
-Take pending messages from the caller's inbox, oldest first. Messages are
-numbered by one counter for the whole mailbox, so the parent sees a single
-order across all children.
+Take pending messages from the caller's inbox, oldest first (globally ordered by `seq`). Available to both the session and child subagents.
 
 **Parameters:**
-- `limit` (number, optional) — maximum messages, default 20, maximum 100.
-- `wait_ms` (number, optional) — wait for the first message. Default 0
-  returns at once; the maximum is 60_000. A wait never reads past the
-  exec timeout and never blocks the sending side.
+- `limit` (number, optional, default `20`) — max messages to take, clamped to `1..=100`.
+- `wait_ms` (number, optional, default `0`) — wait for the first message, clamped to `<= 60_000` and `<=` the enclosing `exec`'s remaining time. Never blocks senders.
 
-**Returns:** `{ ok, messages }` where each message is
-`{ seq, from, to, reply_to, body }`; `{ ok, messages: [], empty: true }`
-when nothing is pending, with `timed_out: true` when the wait expired;
-`{ ok, messages: [], closed: true }` when the caller's run has ended or
-the session that owned it has been replaced.
-
-A message that arrives for a run which then ends is never delivered to
-that run. It stays visible to the parent, and a later resume of the same
-id delivers it to the new run. The read is recorded when the caller takes
-the messages: a crash before the hand-off delivers them again on the
-resume, while a run that ends after it does not get them back.
+**Returns:** `{ ok, messages, empty?, timed_out?, closed? }`.
+Each message is `{ seq, from, to, reply_to, body }`. Returns `empty: true` when nothing is pending (plus `timed_out: true` if `wait_ms` expired), or `closed: true` when the caller's run ended or the owning session was replaced. Unread messages for an ended run stay visible to the parent and deliver on resume; reads are recorded on hand-off.
 
 ## lofi.subagentMailboxList({ agent_id? })
 
-List pending messages. A subagent sees only its own inbox. The session
-sees its own inbox and, with `agent_id`, one run's inbox; without
-`agent_id` it also gets a per-address count.
+List pending messages without consuming them. Available to both the session and child subagents (subagents may inspect only their own inbox).
 
 **Parameters:**
-- `agent_id` (string, optional) — run id to inspect. A subagent may pass
-  only its own id.
+- `agent_id` (string, optional) — run id to inspect (subagents may pass only their own id).
 
-**Returns:** `{ ok, agent_id, messages }`, or for the session without
-`agent_id`, `{ ok, messages, inboxes: [{ agent_id, pending }] }`. A
-message a run never read carries `undelivered: <reason>`, where the
-reason is the run's final status.
+**Returns:** `{ ok, agent_id, messages }`, or `{ ok, messages, inboxes: [{ agent_id, pending }] }` for the session without `agent_id`. Unread messages belonging to an ended run carry `undelivered: <reason>` (the run's final status).
 
 ## lofi.models()
 
-List the models available for `lofi.subagent` overrides. Like every `lofi.*`
-call it returns a promise: `await lofi.models()`.
+List the models available for `lofi.subagent` overrides.
 
-**Returns:** `{ models: [{ model, name, thinking_levels, service_tiers }] }`,
-where `model` is the qualified query (`provider/id`). Without a host
-registry, returns `{ ok: false, status: "unavailable" }`.
+**Returns:** `{ models: [{ model, name, thinking_levels, service_tiers }] }` (no `ok` field on success; `model` is the qualified `provider/id` query). Without a host registry or inside a child subagent, returns `{ ok: false, status: "unavailable", error }`.
 
 ## lofi.skills(search?)
 
 List available skills, optionally filtered.
 
 **Parameters:**
-- `search` (string, optional) — case-insensitive substring matched against each
-  skill's name and description. Omit to list all skills.
+- `search` (string, optional) — case-insensitive substring matched against name and description. Omit to list all.
 
-**Returns:** `{ ok, skills }` — each entry is
-`{ name, description, source, path }`. `source` is `"global"` (from
-`<config_dir>/skills/`) or `"workspace"` (from `<root>/.lofi/skills/`). `path`
-is the skill directory's absolute filesystem path (a read root).
+**Returns:** `{ ok, skills }` — sorted by `name`; each entry is `{ name, description, source, path }`. `source` is `"global"` (`<config_dir>/skills/`) or `"workspace"` (`<root>/.lofi/skills/`); workspace definitions override global ones with the same name. `path` is the skill directory's absolute path (a read root). Discovery caps: 500 skills, depth 8, 10,000 walked entries, 1 MiB `SKILL.md` cap.
 
 ## lofi.skill(name)
 
 Resolve a skill's `SKILL.md` path and directory.
 
 **Parameters:**
-- `name` (string, required) — the skill name (may contain `/` as namespace
-  separator, e.g. `git-workflow/rebase`).
+- `name` (string, required) — skill name (may contain `/` as namespace separator, e.g. `git-workflow/rebase`).
 
-**Returns:** `{ ok, name, source, path, dir }`. `path` is the absolute path to
-`SKILL.md`, and `dir` is the skill directory's absolute path. When both sources
-define the same name, the workspace version wins.
+**Returns:** `{ ok, name, source, path, dir }`. `path` is the absolute path to `SKILL.md` and `dir` is the skill directory's absolute path. When both sources define the same name, the workspace version wins.
 
-Skills are directories containing a `SKILL.md` file and optional companion
-files. Use `lofi.skills()` to discover and `lofi.skill(name)` to resolve paths,
-then read `path` or companion files under `dir` with the regular file tools
-(e.g. `lofi.read(s.path)`, `lofi.read(s.dir + "/examples/foo.md")`,
-`lofi.grep("pattern", s.dir)`). Symlinked skill directories and files are
-readable without a grant prompt and remain read-only.
+Skills are directories containing `SKILL.md` and optional companion files. Discover with `lofi.skills()`, resolve with `lofi.skill(name)`, then read `path` or companion files under `dir` with regular file tools (e.g. `lofi.read(s.path)`, `lofi.read(s.dir + "/examples/foo.md")`, `lofi.grep("pattern", s.dir)`). Symlinked skill directories and files are readable without a grant prompt and remain read-only.
 
 ## lofi.docs(name?)
 
 Get the API reference index or a specific entry.
 
 **Parameters:**
-- `name` (string, optional) — an entry name like `lofi.read`. Omit to get the
-  full index.
+- `name` (string, optional) — entry name such as `lofi.read`. Omit for the full index.
 
 **Returns (no arg):** `{ ok, entries: [{ name, summary, returns? }] }`.
-**Returns (with name):** `{ ok, name, content }` — the full markdown text for
-that entry, or `{ ok: false, error }` if not found.
+**Returns (with name):** `{ ok, name, content }` — full markdown text for that entry, or `{ ok: false, error }` if not found.
 
 ## lofi.docsSearch(query)
 
 Search the API reference by keyword.
 
 **Parameters:**
-- `query` (string, required) — search terms. Matches entry names and bodies;
-  name matches score higher.
+- `query` (string, required) — search terms matched against entry names, headers, and bodies (name matches score higher).
 
-**Returns:** `{ ok, results: [{ name, score, excerpt }] }` — sorted by score
-descending, limited to the top 10.
+**Returns:** `{ ok, results: [{ name, score, excerpt }] }` — sorted by score descending, top 10.
 
 ## Truncated results and filtering
 
 Two kinds of "too much" are handled differently:
 
-- **Content tools page.** `read` returns a window of a file, head-truncated to the configured `[truncate]` cap, with a `truncated` flag plus `total_lines` and `start_line`. Before you `.filter`/`.map`/`.includes`/`.split`
-  their `content`, check `.truncated`: if `true`, more lines remain — page with
-  a higher `offset` until `truncated` is `false` before processing the whole
-  file.
+- **Content tools page.** `read` returns a window head-truncated to `[truncate]` caps with `truncated`, `total_lines`, `start_line`, and `next_offset`. Before calling `.filter`/`.map`/`.includes`/`.split` on `content`, check `.truncated`: if `true`, page with `next_offset` until `truncated` is `false`.
+- **List tools throw.** `ls`, `find`, and `grep` never return partial sets (no `truncated` flag or `limit` parameter). Exceeding a safety ceiling throws with a "narrow the ..." message — narrow the query server-side and re-run rather than catching and filtering client-side.
 
-- **List tools throw.** `ls`, `find`, and `grep` never return a partial set —
-  they have no `truncated` flag and no `limit`/`max` parameter. If a result
-  would exceed a safety ceiling, the call throws with a "narrow the ..."
-  message. Treat that as the signal to narrow and re-run. Do not catch it and
-  filter whatever you got back — you got nothing.
-
-Prefer narrowing the query server-side over filtering client-side when the
-result might be large.
-
-## Top-level await and return
-
-Code runs as `(async () => { ... })()`. You may `await` anything at the top
-level and `return` the final value. Example:
-
-```ts
-const files = await lofi.ls("src");
-const a = await lofi.read("src/a.ts");
-return { files: files.entries, len: a.content.length };
-```
-
-## print and logs
-
-`print(...)` appends to a log buffer returned in the tool result's `logs`
-field. Use `print` for progress/scratch output; `return` the final,
-decision-relevant value. Both fields are sent back to you.
-
-Await every foreground `lofi` call. The sandbox drains omitted promises
-before it exits and reports rejected calls or results with `ok: false` in the
-parent result's `errors` field. Such failures make the parent result fail.
-Use `jobSpawn` when work must continue in the background.
-
-The parent result names its outcome in `status`, using the vocabulary a run
-and a job already use: `"completed"`, `"failed"` (the guest threw or a
-call it left pending rejected), `"timed_out"` (its `timeoutMs`, its CPU
-allowance, or the run's remaining time ended it), or `"cancelled"` (the run
-was cancelled under it). A failing result keeps `errors` and the spend it
-reached; the logs it printed come back unless the guest threw, whose error
-carries the message and no log.
+Prefer narrowing queries server-side over filtering client-side when results may be large.
 
 ## Compacted sessions
 
-When a session grows long, lofi folds older history into a structured summary
-and injects it as a single user message at the head of the kept tail. The
-summary begins with a preamble ("This summary captures work done before the
-most recent messages in this session..."), followed by tagged sections and a
-compressed per-turn transcript. Treat the summary as accurate context and
-continue from it. The full transcript remains on disk, so `/tree` can still
-roll back past the compaction point.
+When a session grows long, lofi folds older history into a structured summary injected as a single user message at the head of the kept tail (preamble, tagged sections, and compressed per-turn transcript). Treat the summary as accurate context and continue from it; use `lofi.recall` and `lofi.result` to inspect folded details. The full transcript stays on disk, so `/tree` can still roll back past compaction.
