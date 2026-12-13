@@ -68,37 +68,67 @@ async fn run_agent_task_panic_tui_e2e_child() {
     .unwrap();
 }
 
-fn wait_for_tui_output(
-    child: &mut std::process::Child,
-    master: &mut std::fs::File,
-    output: &mut String,
-    needle: &str,
+/// Read the pty master on its own thread, the way the e2e harness does. A
+/// non-blocking read of a terminal master does not behave the same on every
+/// platform, and a read that blocks inside the test holds the whole job open.
+fn spawn_pty_reader(
+    mut master: std::fs::File,
+) -> (
+    std::sync::Arc<std::sync::Mutex<String>>,
+    std::thread::JoinHandle<()>,
 ) {
     use std::io::Read as _;
 
-    let start = Instant::now();
-    loop {
+    let output = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let writer = std::sync::Arc::clone(&output);
+    let reader = std::thread::spawn(move || {
         let mut chunk = [0_u8; 8192];
         loop {
             match master.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(read) => output.push_str(&String::from_utf8_lossy(&chunk[..read])),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) => panic!("PTY read failed: {error}"),
+                Ok(read) => writer
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&chunk[..read])),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
         }
-        if output.contains(needle) {
+    });
+    (output, reader)
+}
+
+fn wait_for_tui_output(
+    child: &mut std::process::Child,
+    output: &std::sync::Mutex<String>,
+    needle: &str,
+) {
+    let start = Instant::now();
+    loop {
+        let captured = output.lock().unwrap().clone();
+        if captured.contains(needle) {
             return;
         }
         assert!(
             start.elapsed() < Duration::from_secs(10),
-            "timed out waiting for {needle:?}; terminal output:\n{output}"
+            "timed out waiting for {needle:?}; terminal output:\n{captured}"
         );
         assert!(
             child.try_wait().unwrap().is_none(),
-            "child exited: {output}"
+            "child exited: {captured}"
         );
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Kill the spawned terminal, so a failed assertion cannot leave a TUI running
+/// in the job and keep its log open.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -127,7 +157,7 @@ async fn agent_task_panic_is_visible_in_tui_e2e() {
         None,
     )
     .unwrap();
-    let mut master = File::from(pty.master);
+    let master = File::from(pty.master);
     let slave = File::from(pty.slave);
     let stdin = slave.try_clone().unwrap();
     let stdout = slave.try_clone().unwrap();
@@ -163,43 +193,46 @@ async fn agent_task_panic_is_visible_in_tui_e2e() {
             Ok(())
         });
     }
-    let mut child = command.spawn().unwrap();
+    let mut child = ChildGuard(command.spawn().unwrap());
     drop(controlling);
 
-    let flags = nix::fcntl::fcntl(master.as_raw_fd(), nix::fcntl::FcntlArg::F_GETFL).unwrap();
+    // The child must not inherit the master, or it keeps the pty open after
+    // the test gives up on it.
     nix::fcntl::fcntl(
         master.as_raw_fd(),
-        nix::fcntl::FcntlArg::F_SETFL(
-            nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK,
-        ),
+        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
     )
     .unwrap();
-    let mut output = String::new();
+    let (output, _reader) = spawn_pty_reader(master.try_clone().unwrap());
+    let mut input = master;
 
-    wait_for_tui_output(&mut child, &mut master, &mut output, "test/panic");
-    master.write_all(b"trigger panic\r").unwrap();
-    master.flush().unwrap();
+    wait_for_tui_output(&mut child.0, &output, "test/panic");
+    input.write_all(b"trigger panic\r").unwrap();
+    input.flush().unwrap();
     wait_for_tui_output(
-        &mut child,
-        &mut master,
-        &mut output,
+        &mut child.0,
+        &output,
         "agent task panicked: provider settlement panic",
     );
-    master.write_all(b"/quit\r").unwrap();
-    master.flush().unwrap();
+    input.write_all(b"/quit\r").unwrap();
+    input.flush().unwrap();
     let started = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() >= Duration::from_secs(10) {
-            child.kill().unwrap();
-            let _ = child.wait();
-            panic!("child did not exit; terminal output:\n{output}");
-        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "child did not exit; terminal output:\n{}",
+            output.lock().unwrap()
+        );
         thread::sleep(Duration::from_millis(20));
     };
-    assert!(status.success(), "terminal output:\n{output}");
+    assert!(
+        status.success(),
+        "terminal output:\n{}",
+        output.lock().unwrap()
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

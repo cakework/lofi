@@ -701,11 +701,34 @@ fn temp_path_tokens(cmd: &str) -> Vec<String> {
             } else {
                 token.to_string()
             };
-            ["/tmp/", "/var/tmp/", "/dev/shm/"]
-                .iter()
-                .any(|root| expanded.starts_with(root))
-                .then_some(expanded)
+            names_a_temp_path(&expanded).then_some(expanded)
         })
+        .collect()
+}
+
+/// Whether the token starts in a temp directory, by the spelling the command
+/// uses. The fixed paths and this process's own temp dir both count, so a
+/// command naming a `tempfile` directory is checked like one naming `/tmp`.
+fn names_a_temp_path(token: &str) -> bool {
+    let path = std::path::Path::new(token);
+    let temp_dir = std::env::temp_dir();
+    ["/tmp", "/var/tmp", "/dev/shm"]
+        .iter()
+        .map(std::path::Path::new)
+        .chain(std::iter::once(temp_dir.as_path()))
+        .any(|root| path.starts_with(root))
+}
+
+/// The temp directories a delete may reach, each resolved: macOS reaches
+/// `/tmp` and `/var/tmp` through symlinks, so an unresolved root would never
+/// contain the path that resolve produced.
+fn temp_roots() -> Vec<std::path::PathBuf> {
+    let temp_dir = std::env::temp_dir();
+    ["/tmp", "/var/tmp", "/dev/shm"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .chain(std::iter::once(temp_dir))
+        .map(|root| root.canonicalize().unwrap_or(root))
         .collect()
 }
 
@@ -713,16 +736,7 @@ fn temp_path_tokens(cmd: &str) -> Vec<String> {
 /// stays inside a temp directory. A path whose ancestors cannot be resolved
 /// at all names nothing to check.
 fn escapes_temp_roots(path: &str) -> bool {
-    let roots: Vec<std::path::PathBuf> = {
-        let mut roots = ["/tmp", "/var/tmp", "/dev/shm"]
-            .iter()
-            .map(std::path::PathBuf::from)
-            .collect::<Vec<_>>();
-        if let Ok(root) = std::env::temp_dir().canonicalize() {
-            roots.push(root);
-        }
-        roots
-    };
+    let roots = temp_roots();
     let mut current = std::path::PathBuf::from(path);
     loop {
         if let Ok(resolved) = current.canonicalize() {

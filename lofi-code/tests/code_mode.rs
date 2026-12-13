@@ -548,8 +548,11 @@ return { tmpDir: lofi.tmpDir, content: back.content };
 #[tokio::test]
 async fn memory_tool_reports_content_and_the_file_tools_update_it() {
     let dir = tempfile::tempdir().unwrap();
-    let memory = dir.path().join("state").join("memory.md");
-    let mut cx = ctx(dir.path());
+    // The tool reports the file it resolved, and macOS resolves `/var` to
+    // `/private/var`, so the fixture names the physical path.
+    let root = dir.path().canonicalize().unwrap();
+    let memory = root.join("state").join("memory.md");
+    let mut cx = ctx(&root);
     cx.session = std::sync::Arc::new((*cx.session).clone().with_memory(Some(
         lofi_types::HostFile {
             path: memory.clone(),

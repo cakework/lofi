@@ -2540,6 +2540,9 @@ fn compaction_failure_keeps_history_and_allows_a_retry() {
     let path = fixture.session_files().into_iter().next().unwrap();
     std::fs::remove_file(path).unwrap();
 
+    // The journal records `turn_end` before the app clears the run, and
+    // `/compact` is refused while a turn runs.
+    tui.wait_idle(WAIT);
     tui.submit("/compact");
     tui.wait_for_scrollback("could not compact", WAIT);
     tui.submit("compaction failure final prompt");

@@ -1967,7 +1967,10 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("path outside allowed roots"), "got: {msg}");
         assert!(msg.contains("user refused"), "got: {msg}");
-        assert_eq!(*asked.lock().unwrap(), vec![PathBuf::from("/etc")]);
+        // The grant names the directory the retry resolves into, and `/etc`
+        // is a symlink on macOS.
+        let expected = PathBuf::from("/etc").canonicalize().unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec![expected]);
     }
 
     #[tokio::test]

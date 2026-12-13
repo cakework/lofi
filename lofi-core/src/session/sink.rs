@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn picker_and_continue_exclude_subagent_transcripts() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         let _state = StateEnv::new();
         let cwd = std::path::Path::new("/tmp/project");
         let model: RunModel = "p/m".into();

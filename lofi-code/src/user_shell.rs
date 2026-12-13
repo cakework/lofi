@@ -285,8 +285,11 @@ mod tests {
     #[tokio::test]
     async fn runs_in_root_and_captures_output() -> Result<()> {
         let dir = tempfile::tempdir().map_err(Error::Io)?;
+        // `pwd` prints the physical directory, and macOS resolves `/var` to
+        // `/private/var`, so the fixture names the physical path.
+        let root = dir.path().canonicalize().map_err(Error::Io)?;
         let result = Box::pin(run_user_shell(
-            dir.path(),
+            &root,
             "printf 'ok'; pwd",
             Arc::new(AtomicBool::new(false)),
             None,
@@ -294,9 +297,7 @@ mod tests {
         .await?;
         assert_eq!(result.exit_code, Some(0));
         assert!(result.output.starts_with("ok"));
-        assert!(result
-            .output
-            .contains(&dir.path().to_string_lossy().into_owned()));
+        assert!(result.output.contains(&root.to_string_lossy().into_owned()));
         Ok(())
     }
 

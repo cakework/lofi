@@ -954,7 +954,7 @@ mod tests {
         let mut config = CompactionConfig::default();
         config.auto.max_context_tokens = Some(50);
         // The memory file lives under the state dir, not the workspace.
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         let state = tempfile::tempdir().unwrap();
         std::env::set_var("LOFI_STATE_HOME", state.path());
         let dir = tempfile::tempdir().unwrap();

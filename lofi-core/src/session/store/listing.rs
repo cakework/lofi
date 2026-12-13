@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn opening_the_store_creates_no_directory() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         let tmp = std::env::temp_dir().join(format!("lofi_store_open_lazy_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::env::set_var("LOFI_STATE_HOME", &tmp);

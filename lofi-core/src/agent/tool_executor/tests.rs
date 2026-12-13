@@ -147,9 +147,7 @@ fn dir_approval(dir: &str, requested: lofi_types::Access) -> lofi_code::DirAppro
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn grants_are_remembered_across_sessions() {
-    let _lock = state::STATE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = state::lock_state_env();
     let _state_home = state_env();
     let ws = tempfile::tempdir().unwrap();
     let counter = Arc::new(AtomicU64::new(0));
@@ -233,9 +231,7 @@ fn project_approval(root: &str, narrow: Option<&str>) -> lofi_code::DirApproval 
 async fn a_project_grant_covers_a_sibling_without_asking() {
     // The prompt offers the project root; answering it once must cover
     // every sibling directory, not only the one that asked.
-    let _lock = state::STATE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = state::lock_state_env();
     let _state_home = state_env();
     let ws = tempfile::tempdir().unwrap();
     let counter = Arc::new(AtomicU64::new(0));
@@ -310,9 +306,7 @@ async fn a_project_grant_covers_a_sibling_without_asking() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn a_grant_answered_after_the_wall_is_not_remembered() {
-    let _lock = state::STATE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = state::lock_state_env();
     let _state_home = state_env();
     let ws = tempfile::tempdir().unwrap();
     let counter = Arc::new(AtomicU64::new(0));
@@ -369,9 +363,7 @@ async fn a_grant_answered_after_the_wall_is_not_remembered() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn a_narrow_grant_remembers_the_requested_directory() {
-    let _lock = state::STATE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = state::lock_state_env();
     let _state_home = state_env();
     let ws = tempfile::tempdir().unwrap();
     let counter = Arc::new(AtomicU64::new(0));
@@ -464,9 +456,7 @@ async fn a_narrow_grant_remembers_the_requested_directory() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn read_request_under_readonly_grant_never_prompts() {
-    let _lock = state::STATE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = state::lock_state_env();
     let _state_home = state_env();
     let ws = tempfile::tempdir().unwrap();
     let counter = Arc::new(AtomicU64::new(0));
@@ -542,9 +532,7 @@ async fn read_request_under_readonly_grant_never_prompts() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn refusal_is_not_remembered() {
-    let _lock = state::STATE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = state::lock_state_env();
     let _state_home = state_env();
     let ws = tempfile::tempdir().unwrap();
     let counter = Arc::new(AtomicU64::new(0));

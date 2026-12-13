@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn the_log_lands_under_the_session() {
-        let _lock = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _lock = crate::state::lock_state_env();
         let dir = temp_state_dir("path");
         std::env::set_var("LOFI_STATE_HOME", &dir);
         let path = log_path("20260101_abcd").unwrap();
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn append_then_read_round_trips_one_record() {
-        let _lock = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _lock = crate::state::lock_state_env();
         let dir = temp_state_dir("append");
         std::env::set_var("LOFI_STATE_HOME", &dir);
         let record = record("cargo test");
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn every_session_log_is_listed_oldest_first() {
-        let _lock = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _lock = crate::state::lock_state_env();
         let dir = temp_state_dir("listing");
         std::env::set_var("LOFI_STATE_HOME", &dir);
         append("20260102_bbbb", &record("ls"));
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn no_log_directory_lists_nothing() {
-        let _lock = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _lock = crate::state::lock_state_env();
         let dir = temp_state_dir("empty");
         std::env::set_var("LOFI_STATE_HOME", &dir);
         let listed = session_logs().unwrap();
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn the_log_dir_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
-        let _lock = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _lock = crate::state::lock_state_env();
         let dir = temp_state_dir("private");
         std::env::set_var("LOFI_STATE_HOME", &dir);
         append("20260101_abcd", &record("ls"));

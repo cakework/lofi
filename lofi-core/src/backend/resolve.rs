@@ -559,8 +559,8 @@ mod tests {
     impl Drop for RestoreEnv {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-                None => std::env::remove_var("XDG_STATE_HOME"),
+                Some(v) => std::env::set_var("LOFI_STATE_HOME", v),
+                None => std::env::remove_var("LOFI_STATE_HOME"),
             }
         }
     }
@@ -621,10 +621,10 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn open_propagates_discovered_auto_models_to_factory_and_models_fn() {
-        let _env_lock = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env_lock = crate::state::lock_state_env();
         let state_dir = tempfile::tempdir().unwrap();
-        let _restore = RestoreEnv(std::env::var_os("XDG_STATE_HOME"));
-        std::env::set_var("XDG_STATE_HOME", state_dir.path());
+        let _restore = RestoreEnv(std::env::var_os("LOFI_STATE_HOME"));
+        std::env::set_var("LOFI_STATE_HOME", state_dir.path());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

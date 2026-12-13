@@ -35,9 +35,20 @@ pub(crate) fn workspace_key(cwd: &Path) -> String {
 /// env vars acquire this lock for their whole duration. The vars are
 /// process-global, so parallel test threads otherwise interleave their
 /// `set_var`/`remove_var` and race on the assertions. Shared with the
-/// `models` tests that also point `XDG_STATE_HOME` at a temp dir.
+/// `models` tests that point `LOFI_STATE_HOME` at a temp dir, which names a
+/// directory on every platform, unlike `XDG_STATE_HOME`.
 #[cfg(test)]
 pub(crate) static STATE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Acquire [`STATE_ENV_LOCK`], ignoring poisoning: a test that panicked while
+/// holding it reports its own failure instead of failing every later test that
+/// needs the state vars.
+#[cfg(test)]
+pub(crate) fn lock_state_env() -> std::sync::MutexGuard<'static, ()> {
+    STATE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Precedence: `$LOFI_STATE_HOME` (used as the base, with `lofi` appended),
 /// then `$XDG_STATE_HOME` on Linux via [`dirs::state_dir`], then a
@@ -743,7 +754,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn paths_under_xdg_state_home() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp = std::env::temp_dir().join("lofi_state_test_paths");
         std::env::set_var("XDG_STATE_HOME", &tmp);
 
@@ -760,7 +771,7 @@ mod tests {
 
     #[test]
     fn lofi_state_home_overrides_xdg() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp = std::env::temp_dir().join("lofi_state_test_lofi_override");
         std::env::set_var("XDG_STATE_HOME", "/this/should/not/be/used");
         std::env::set_var("LOFI_STATE_HOME", &tmp);
@@ -777,7 +788,7 @@ mod tests {
 
     #[test]
     fn workspace_memory_is_workspace_scoped() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp =
             std::env::temp_dir().join(format!("lofi_state_test_memory_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -804,7 +815,7 @@ mod tests {
 
     #[test]
     fn workspace_memory_open_creates_nothing() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_memory_lazy_{}",
             std::process::id()
@@ -1080,7 +1091,7 @@ mod tests {
 
     #[test]
     fn grants_remember_across_restarts_and_stay_workspace_scoped() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp =
             std::env::temp_dir().join(format!("lofi_state_test_approved_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1171,7 +1182,7 @@ mod tests {
 
     #[test]
     fn version_one_dirs_load_as_write_grants() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_approved_v1_{}",
             std::process::id()
@@ -1204,7 +1215,7 @@ mod tests {
 
     #[test]
     fn approved_roots_survive_a_corrupt_file() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_approved_corrupt_{}",
             std::process::id()
@@ -1239,7 +1250,7 @@ mod tests {
 
     #[test]
     fn remember_aborts_when_the_existing_list_cannot_be_read() {
-        let _env = super::STATE_ENV_LOCK.lock().unwrap();
+        let _env = super::lock_state_env();
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_approved_unreadable_{}",
             std::process::id()

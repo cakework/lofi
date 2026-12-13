@@ -8,7 +8,7 @@ use lofi_code::SubagentOp;
 use serde_json::json;
 
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::state::STATE_ENV_LOCK.lock().unwrap()
+    crate::state::lock_state_env()
 }
 
 fn support(cwd: &std::path::Path) -> SubagentSupport {
@@ -3165,7 +3165,10 @@ async fn a_run_waiting_on_a_grant_is_stopped_at_the_cap() {
     let _state = StateEnv::new();
     let dir = tempdir().unwrap();
     let outside = tempdir().unwrap();
-    let path = outside.path().join("outside.txt");
+    // The reported command carries the physical path, and macOS resolves
+    // `/var` to `/private/var`.
+    let outside_root = outside.path().canonicalize().unwrap();
+    let path = outside_root.join("outside.txt");
     std::fs::write(&path, "x").unwrap();
     let (tx, mut prompts) = tokio::sync::mpsc::unbounded_channel();
     let mut agent = agent_with(vec![], dir.path())
@@ -3191,7 +3194,7 @@ async fn a_run_waiting_on_a_grant_is_stopped_at_the_cap() {
     assert!(
         prompt
             .command
-            .starts_with(&outside.path().display().to_string()),
+            .starts_with(&outside_root.display().to_string()),
         "the run asked for the tree it reached for: {}",
         prompt.command
     );

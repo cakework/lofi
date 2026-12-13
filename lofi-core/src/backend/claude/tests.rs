@@ -198,7 +198,7 @@ fn result_error_message_surfaces_subtype_and_detail() {
 async fn oneshot_surfaces_child_stderr_on_early_exit() {
     use std::os::unix::fs::PermissionsExt;
 
-    let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+    let _env = crate::state::lock_state_env();
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("failing-claude");
     std::fs::write(
@@ -231,7 +231,7 @@ async fn oneshot_surfaces_child_stderr_on_early_exit() {
 async fn session_prompt_surfaces_child_stderr_on_early_exit() {
     use std::os::unix::fs::PermissionsExt;
 
-    let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+    let _env = crate::state::lock_state_env();
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("failing-claude");
     std::fs::write(

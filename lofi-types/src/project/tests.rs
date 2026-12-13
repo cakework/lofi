@@ -150,14 +150,16 @@ fn a_plain_directory_has_no_root() {
 #[test]
 fn a_marker_in_the_home_directory_is_not_a_candidate() {
     let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
+    // The bound is compared with a canonical request, so the tree is built from
+    // the physical path: macOS resolves `/var` to `/private/var`.
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("home");
     let work = home.join("dev/project/src");
     dirs(&[&work]);
     marker(&home, "flake.nix");
-    let home = home.canonicalize().unwrap();
     // A stray manifest in the home directory names it for the unbounded walk,
     // and the bound rejects it instead of granting the whole home tree.
-    assert_eq!(under(&work, tmp.path()).unwrap().dir, home);
+    assert_eq!(under(&work, &root).unwrap().dir, home);
     assert!(nearest_below(&work, Some(&home)).is_none());
     marker(&home.join("dev/project"), ".git");
     let bounded = nearest_below(&work, Some(&home)).unwrap();

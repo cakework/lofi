@@ -501,21 +501,21 @@ mod tests {
     }
 
     /// Write `cache` as the discovery file of a fresh state directory, run
-    /// `f` against that directory, then restore `XDG_STATE_HOME`.
+    /// `f` against that directory, then restore `LOFI_STATE_HOME`.
     fn with_discovery_cache<T>(
         cache: &HashMap<String, CachedDiscovery>,
         f: impl FnOnce() -> T,
     ) -> T {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("XDG_STATE_HOME");
-        std::env::set_var("XDG_STATE_HOME", dir.path());
+        let prev = std::env::var_os("LOFI_STATE_HOME");
+        std::env::set_var("LOFI_STATE_HOME", dir.path());
         let cache_path = crate::state::discovery_cache_path().unwrap();
         write_auto_cache(&cache_path, cache).unwrap();
         let out = f();
         match prev {
-            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-            None => std::env::remove_var("XDG_STATE_HOME"),
+            Some(v) => std::env::set_var("LOFI_STATE_HOME", v),
+            None => std::env::remove_var("LOFI_STATE_HOME"),
         }
         out
     }
@@ -1045,10 +1045,10 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn load_async_uses_cache_when_remote_unreachable() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("XDG_STATE_HOME");
-        std::env::set_var("XDG_STATE_HOME", dir.path());
+        let prev = std::env::var_os("LOFI_STATE_HOME");
+        std::env::set_var("LOFI_STATE_HOME", dir.path());
         let cache_path = crate::state::discovery_cache_path().unwrap();
         let mut cache: HashMap<String, CachedDiscovery> = HashMap::new();
         cache.insert(
@@ -1088,17 +1088,17 @@ mod tests {
         assert_eq!(m.api, Api::AnthropicMessages);
 
         match prev {
-            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-            None => std::env::remove_var("XDG_STATE_HOME"),
+            Some(v) => std::env::set_var("LOFI_STATE_HOME", v),
+            None => std::env::remove_var("LOFI_STATE_HOME"),
         }
     }
 
     #[test]
     fn load_with_cache_lists_a_discovered_model_without_a_fetch() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("XDG_STATE_HOME");
-        std::env::set_var("XDG_STATE_HOME", dir.path());
+        let prev = std::env::var_os("LOFI_STATE_HOME");
+        std::env::set_var("LOFI_STATE_HOME", dir.path());
         let cache_path = crate::state::discovery_cache_path().unwrap();
         let mut cache: HashMap<String, CachedDiscovery> = HashMap::new();
         cache.insert(
@@ -1142,8 +1142,8 @@ mod tests {
         );
 
         match prev {
-            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-            None => std::env::remove_var("XDG_STATE_HOME"),
+            Some(v) => std::env::set_var("LOFI_STATE_HOME", v),
+            None => std::env::remove_var("LOFI_STATE_HOME"),
         }
     }
 

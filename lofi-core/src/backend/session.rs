@@ -852,7 +852,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn with_confirm_tx_updates_a_live_worker_executor() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let dir = tempfile::tempdir().unwrap();
             let script = write_fake_claude_script(dir.path());
@@ -963,7 +963,7 @@ mod tests {
     async fn external_backend_complete_forces_thinking_off() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
 
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-eval");
@@ -1016,7 +1016,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn claude_hard_cap_stops_mid_turn_before_next_tool_round() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let dir = tempfile::tempdir().unwrap();
             let script = write_fake_claude_script(dir.path());
@@ -1084,7 +1084,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn claude_preempt_stops_mid_turn_after_completed_tool_round() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let dir = tempfile::tempdir().unwrap();
             let script = write_fake_claude_script(dir.path());
@@ -1153,7 +1153,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn claude_tool_loop_interrupts_mid_turn_and_recovers() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let dir = tempfile::tempdir().unwrap();
             let script = write_fake_claude_script(dir.path());
@@ -1217,7 +1217,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn claude_streams_tool_input_deltas_and_correlates_single_tool_start() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let dir = tempfile::tempdir().unwrap();
             let script = write_fake_claude_script(dir.path());
@@ -1608,7 +1608,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn subagent_on_cli_backend_hard_compacts_and_continues() {
-        let _env = crate::state::STATE_ENV_LOCK.lock().unwrap();
+        let _env = crate::state::lock_state_env();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let dir = tempfile::tempdir().unwrap();
             let state = Arc::new(FakeDriverState::default());

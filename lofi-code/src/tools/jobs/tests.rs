@@ -827,10 +827,14 @@ async fn job_key_press_uses_the_active_terminal_cursor_mode() {
     let done = wait_for_terminal(&tools, &id).await;
     assert_eq!(done["state"], json!("completed"), "{done}");
     let log = tools.job_read(json!({ "id": id })).await.unwrap();
-    assert!(
-        log["output"].as_str().unwrap().contains("1b 4f 42"),
-        "{log}"
-    );
+    // BSD `od` pads its columns, so compare the bytes with single spaces.
+    let bytes = log["output"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(bytes.contains("1b 4f 42"), "{log}");
 }
 
 #[test]

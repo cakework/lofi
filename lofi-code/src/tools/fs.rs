@@ -330,26 +330,24 @@ pub(super) fn reject_symlink_leaf(root: &Path, p: &str, label: &str) -> Result<(
 /// Containment state shared by the `grep`/`find` walkers. The workspace's
 /// canonical root is the security boundary: every directory is canonicalized
 /// once as it is visited, and any directory (or symlinked leaf) resolving
-/// outside it is skipped. Canonicalized directories are deduplicated in
-/// `seen_dirs` so a symlinked directory is not descended into twice.
+/// outside it is skipped. A symlinked directory is descended into on its own
+/// path as well: which of the two paths a dedup kept would come down to
+/// directory order, and the parallel walker visits in readdir order.
 struct WalkGuard {
     canonical_root: PathBuf,
-    seen_dirs: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl WalkGuard {
     fn new(allowed_root: &Path) -> Result<Self> {
         Ok(Self {
             canonical_root: allowed_root.canonicalize()?,
-            seen_dirs: std::sync::Mutex::new(std::collections::HashSet::new()),
         })
     }
 
     /// Whether `entry` may be descended into (directories) or opened (files).
-    /// Directories are canonicalized once and deduplicated; symlinked leaves
-    /// are resolved so a link pointing outside the root is not followed.
-    /// Regular files inside an already-contained directory are admitted
-    /// without a syscall.
+    /// Symlinked entries are resolved so a link pointing outside the root is
+    /// not followed. Regular files inside an already-contained directory are
+    /// admitted without a syscall.
     fn admit(&self, entry: &ignore::DirEntry) -> bool {
         let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
         if is_dir || entry.path_is_symlink() {
@@ -358,13 +356,6 @@ impl WalkGuard {
             };
             if !canon.starts_with(&self.canonical_root) {
                 return false;
-            }
-            if is_dir {
-                let mut seen = match self.seen_dirs.lock() {
-                    Ok(seen) => seen,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                return seen.insert(canon);
             }
         }
         true

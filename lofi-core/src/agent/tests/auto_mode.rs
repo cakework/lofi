@@ -605,7 +605,7 @@ impl Drop for GateStateDir {
 }
 
 fn gate_state_dir(name: &str) -> GateStateDir {
-    let guard = crate::state::STATE_ENV_LOCK.lock().unwrap();
+    let guard = crate::state::lock_state_env();
     let dir = std::env::temp_dir().join(format!("lofi-gate-state-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::env::set_var("LOFI_STATE_HOME", &dir);
