@@ -1818,13 +1818,20 @@ fn resume_picker_kills_current_session_jobs_and_drops_their_notices() {
     tui.send(b"a");
     tui.wait_for("resume current job started", WAIT);
     fixture.wait_for_event_count("turn_end", 2);
+    // The journal records turn_end before the app clears its run state, and a
+    // pick made during a run is refused instead of switching sessions.
+    tui.wait_idle(WAIT);
     let pid = wait_for_pid_file(&fixture.workspace.join("resume-job.pid"));
     let mut job = ProcessGuard::new(pid);
     assert!(process_is_alive(pid));
 
+    tui.clear_output();
     tui.submit("/resume");
     tui.wait_for("Resume a session", WAIT);
     tui.send(b"\x1b[B\r");
+    // The prompt the switch restores proves the pick landed instead of being
+    // refused while the run was still settling.
+    tui.wait_for("resume job saved prompt", WAIT);
     wait_for_process_exit(pid);
     job.disarm();
     tui.submit("resume job final prompt");
@@ -2783,12 +2790,16 @@ fn resume_picker_restores_a_tall_session_and_stays_navigable() {
         tui.submit(&format!("resume alpha prompt {index:03}"));
         tui.wait_for(&format!("resume alpha answer {index:03}"), WAIT);
     }
+    // The answer text lands before the app clears its run state, and both the
+    // /new and /resume commands are refused during a run.
+    tui.wait_idle(WAIT);
     tui.submit("/new");
     tui.submit("resume beta prompt one");
     tui.wait_for("resume beta answer one", WAIT);
     tui.submit("resume beta prompt two");
     tui.wait_for("resume beta answer two", WAIT);
 
+    tui.wait_idle(WAIT);
     tui.clear_output();
     tui.submit("/resume");
     tui.wait_for("Resume a session", WAIT);
