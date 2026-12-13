@@ -129,6 +129,7 @@ Passing `--output-format jsonl` with `--print` writes JSONL events to stdout and
 | `turn_cancelled` | `model`, `cost`, and `duration_ms`. |
 | `retry` | `attempt`, `max_attempts`, `delay_ms`, and `error` of a transport retry. |
 | `error`, `notice` | `message`. |
+| `todo` | `items`, the updated session task checklist (`id`, `title`, `status`, and optional `note`). |
 
 The `model` and `usage` objects match the run summary shape, and every `cost` value is in USD. If the shell policy refuses a `bash` command inside a tool call, `tool_end` reports `status` as `refused`. That status does not depend on the script return value. If a refused call also fails, `tool_end` still reports `refused`, and the failure appears only in `result`. A refusal inside a subagent does not mark the parent call, so `refused_commands` can exceed the count of `refused` calls.
 
@@ -212,6 +213,7 @@ Typing `/` at the start of an empty prompt opens the slash-command completion me
 | `/job` or `/jobs` | Open the background dialog on shell jobs. |
 | `/subagent` or `/subagents` | Open the background dialog on subagents. |
 | `/timer` or `/timers` | Open the background dialog on pending wake-up timers, with each row naming the run that owns it. |
+| `/todo` or `/todos` | Open the task checklist dialog to inspect items, change statuses, toggle compact display, or clear the list. |
 | `/quit` or `/exit` | Exit Lofi. |
 
 Inside the background dialog (`/job`, `/subagent`, and `/timer`), `x` stops the selected item and `X` stops all items on the active tab. Both keys work across all three tabs and ask you to press `y` or `Y` first.

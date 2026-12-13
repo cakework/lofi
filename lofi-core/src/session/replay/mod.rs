@@ -23,8 +23,8 @@ pub use history::{agent_message_for_event, history_from_index, messages_from_eve
 pub(crate) use history::{AgentHistoryProjection, LeafFirstContextFilter};
 pub(crate) use lineage::job_lifecycle_ids_at;
 pub use lineage::{
-    compaction_status_from_index, last_run_model_from_index, outstanding_jobs_at, timer_records_at,
-    OutstandingJob,
+    compaction_status_from_index, last_run_model_from_index, lineage_state_at, outstanding_jobs_at,
+    timer_records_at, LineageState, OutstandingJob,
 };
 #[cfg(test)]
 pub use lineage::{outstanding_job_ids, timer_records};

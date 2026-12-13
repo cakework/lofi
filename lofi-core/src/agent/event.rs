@@ -204,6 +204,11 @@ pub enum AgentEvent {
         kept: usize,
         summary: String,
     },
+    /// The session's task checklist changed; drives live TUI checklist
+    /// rendering, OSC 7501 progress, and JSONL `todo` events.
+    TodoUpdated {
+        items: Vec<lofi_types::TodoItem>,
+    },
 }
 
 impl AgentEvent {

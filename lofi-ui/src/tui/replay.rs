@@ -366,7 +366,8 @@ pub(super) fn apply_event_to_turns(turns: &mut Vec<Turn>, ev: AgentEvent) {
         | AgentEvent::UserShell { .. }
         | AgentEvent::TurnContinue
         | AgentEvent::Notice(_)
-        | AgentEvent::ContextPressure { .. } => {}
+        | AgentEvent::ContextPressure { .. }
+        | AgentEvent::TodoUpdated { .. } => {}
     }
 }
 

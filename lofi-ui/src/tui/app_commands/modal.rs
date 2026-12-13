@@ -429,6 +429,7 @@ impl App {
             Some(ActiveModal::Info(_)) => return self.handle_info_key(k),
             Some(ActiveModal::Background(_)) => return self.handle_background_key(k),
             Some(ActiveModal::Paths(_)) => return self.handle_paths_key(k),
+            Some(ActiveModal::Todo(_)) => return self.handle_todo_key(k),
             Some(
                 ActiveModal::Resume(_)
                 | ActiveModal::Tree { .. }
@@ -481,6 +482,7 @@ impl App {
             ActiveModal::Paths(p) => Some(p),
             ActiveModal::Service(s) => Some(s),
             ActiveModal::Theme(t) => Some(t),
+            ActiveModal::Todo(t) => Some(t),
             ActiveModal::Background(_) | ActiveModal::Info(_) => None,
         }
     }

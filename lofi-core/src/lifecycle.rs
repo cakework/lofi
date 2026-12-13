@@ -33,6 +33,7 @@ pub struct AgentLifecycle {
     compaction: CompactionConfig,
     context_window: u64,
     workspace_root: Option<PathBuf>,
+    todos: Option<lofi_code::tools::TodoRegistry>,
 }
 
 /// Exclusive checkout of the live conversation history for one active turn.
@@ -148,7 +149,12 @@ impl AgentLifecycle {
             compaction,
             context_window,
             workspace_root: None,
+            todos: None,
         }
+    }
+
+    pub fn set_todos(&mut self, todos: lofi_code::tools::TodoRegistry) {
+        self.todos = Some(todos);
     }
 
     #[must_use]
@@ -395,16 +401,32 @@ impl AgentLifecycle {
         cursor: Option<&SessionCursor>,
         system_prompt: &str,
     ) -> Result<Option<Compaction>> {
+        let todos = self.todos.as_ref().map_or_else(
+            || {
+                events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match &event.kind {
+                        SessionEventKind::TodoState { items } => Some(items.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            },
+            lofi_code::tools::TodoRegistry::snapshot,
+        );
         let options = CompactOptions {
             max_kept_tokens: self.compact_budget(),
             edit: self.compaction.edit.clone(),
-            hooks: vec![Arc::new(CodeCompactionHook::new(
-                self.workspace_root
-                    .as_deref()
-                    .and_then(|root| crate::state::WorkspaceMemory::open(root).ok())
-                    .map(|memory| memory.path().to_path_buf())
-                    .unwrap_or_default(),
-            ))],
+            hooks: vec![Arc::new(
+                CodeCompactionHook::new(
+                    self.workspace_root
+                        .as_deref()
+                        .and_then(|root| crate::state::WorkspaceMemory::open(root).ok())
+                        .map(|memory| memory.path().to_path_buf())
+                        .unwrap_or_default(),
+                )
+                .with_todos(todos),
+            )],
         };
         let Some(compaction) = compact(events, &options) else {
             return Ok(None);

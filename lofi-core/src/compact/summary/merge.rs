@@ -7,6 +7,7 @@ pub(super) const SECTION_HEADERS: &[&str] = &[
     "Files And Changes",
     "Commits",
     "Workspace Memory",
+    "Tasks",
     "APIs Used",
     "Skills",
     "Outstanding Context",
@@ -131,7 +132,7 @@ pub(super) fn extra_section_names(
 
 pub(super) fn merge_section(name: &str, prev: &str, fresh: &str) -> String {
     // Volatile sections carry current state; the fresh summary replaces them.
-    if matches!(name, "Outstanding Context" | "Workspace Memory") {
+    if matches!(name, "Outstanding Context" | "Workspace Memory" | "Tasks") {
         if fresh.is_empty() {
             return String::new();
         }

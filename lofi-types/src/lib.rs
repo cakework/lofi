@@ -16,6 +16,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 pub mod text;
+mod todo;
 
 pub use api::*;
 pub use compact::*;
@@ -28,3 +29,4 @@ pub use model::*;
 pub use session::*;
 pub use stream::*;
 pub use text::clip;
+pub use todo::{checklist_settled, TodoItem, TodoStatus};

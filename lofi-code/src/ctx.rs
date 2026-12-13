@@ -278,6 +278,9 @@ pub enum ToolEvent {
         result: String,
         is_error: bool,
     },
+    /// The session's task checklist changed; carries the new snapshot for
+    /// immediate UI updates, JSONL streaming, and transcript persistence.
+    TodoUpdated(Vec<lofi_types::TodoItem>),
 }
 
 /// Session-scoped sandbox configuration shared across `exec` invocations.
@@ -300,6 +303,7 @@ pub struct ToolSession {
     pub truncate: lofi_types::TruncateConfig,
     pub jobs: crate::tools::JobRegistry,
     pub timers: crate::tools::TimerRegistry,
+    pub todos: crate::tools::TodoRegistry,
     pub job_owner: Option<String>,
     pub models: Option<ModelsFn>,
 }
@@ -314,6 +318,9 @@ impl ToolSession {
     ) -> Self {
         let root = root.canonicalize().unwrap_or(root);
         let tmp_canon = tmp_dir.canonicalize().unwrap_or_else(|_| tmp_dir.clone());
+        // One handle space per session: jobs, timers, and the checklist draw
+        // from it, so no handle names two of them.
+        let ids = lofi_types::IdSpace::new();
         Self {
             root,
             tmp_dir,
@@ -327,8 +334,9 @@ impl ToolSession {
             skills_dir: None,
             memory: None,
             truncate: lofi_types::TruncateConfig::default(),
-            jobs: crate::tools::JobRegistry::new(),
-            timers: crate::tools::TimerRegistry::new(),
+            jobs: crate::tools::JobRegistry::with_ids(ids.clone()),
+            timers: crate::tools::TimerRegistry::with_ids(ids.clone()),
+            todos: crate::tools::TodoRegistry::with_ids(ids),
             job_owner: None,
             models: None,
         }

@@ -465,6 +465,35 @@ fn every_tool_renders_a_body_without_raw_json() {
             }),
         ),
         (
+            "todoSet",
+            serde_json::json!({
+                "ok": true,
+                "items": [{"id": "1f", "title": "Build", "status": "in_progress"}]
+            }),
+        ),
+        (
+            "todoUpdate",
+            serde_json::json!({
+                "ok": true,
+                "items": [{"id": "1f", "title": "Build", "status": "done"}]
+            }),
+        ),
+        (
+            "todoAdd",
+            serde_json::json!({
+                "ok": true,
+                "id": "20",
+                "items": [{"id": "20", "title": "Test", "status": "pending"}]
+            }),
+        ),
+        (
+            "todoList",
+            serde_json::json!({
+                "ok": true,
+                "items": []
+            }),
+        ),
+        (
             "docs",
             serde_json::json!({"ok": true, "entries": [{"name": "lofi.read", "summary": "Read a file"}]}),
         ),
@@ -800,4 +829,73 @@ fn reasoning_summary_trims_empty_placeholder_parts() {
 #[test]
 fn reasoning_summary_trims_plain_empty_placeholder() {
     assert_eq!(trim_reasoning_summary(" <!-- --> "), "");
+}
+
+fn todo_item(title: &str, status: lofi_types::TodoStatus) -> lofi_types::TodoItem {
+    lofi_types::TodoItem {
+        id: 1,
+        title: title.to_string(),
+        status,
+        note: None,
+    }
+}
+
+fn todo_block(items: &[lofi_types::TodoItem], compact: bool) -> Vec<String> {
+    let a = app();
+    let cx = super::Cx {
+        app: &a,
+        theme: a.theme,
+        width: 60,
+        active_turn: false,
+    };
+    super::status::todo_rows(&cx, items, compact)
+        .iter()
+        .map(|rl| rl.line.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect()
+}
+
+#[test]
+fn live_checklist_renders_every_item_with_no_id() {
+    let rows = todo_block(
+        &[
+            todo_item("Audit schema", lofi_types::TodoStatus::Done),
+            todo_item("Wire backend", lofi_types::TodoStatus::InProgress),
+            todo_item("Write E2E", lofi_types::TodoStatus::Pending),
+        ],
+        false,
+    );
+    assert_eq!(
+        rows,
+        vec![
+            "┆ Tasks 1/3",
+            "┆   ✓ Audit schema",
+            "┆   ● Wire backend",
+            "┆   ○ Write E2E",
+        ]
+    );
+    assert_eq!(
+        todo_block(
+            &[todo_item(
+                "Wire backend",
+                lofi_types::TodoStatus::InProgress
+            )],
+            true
+        ),
+        vec!["┆ Tasks 0/1 · Wire backend"]
+    );
+}
+
+#[test]
+fn live_checklist_hides_once_every_item_is_settled() {
+    let settled = [
+        todo_item("Audit schema", lofi_types::TodoStatus::Done),
+        todo_item("Write E2E", lofi_types::TodoStatus::Skipped),
+    ];
+    assert_eq!(todo_block(&settled, false).len(), 0);
+    assert_eq!(todo_block(&settled, true).len(), 0);
+    let failed = [
+        todo_item("Audit schema", lofi_types::TodoStatus::Done),
+        todo_item("Write E2E", lofi_types::TodoStatus::Failed),
+    ];
+    assert_eq!(todo_block(&failed, false).len(), 3);
 }

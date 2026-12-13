@@ -1052,3 +1052,179 @@ fn one_pixel_png() -> Vec<u8> {
         0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ]
 }
+
+#[test]
+fn todo_checklist_renders_live_persists_across_resume_and_streams_in_print_mode() {
+    let server = MockServer::start(vec![
+        // Turn 1 (TUI): set 3 items, then mark the first done and the third
+        // in_progress in one call.
+        tool_response(
+            "todo-turn-1",
+            r#"
+const set = await lofi.todoSet({
+  items: [
+    "Audit schema",
+    { title: "Wire backend", status: "in_progress" },
+    "Write E2E"
+  ]
+});
+const [audit, , third] = set.items.map((item) => item.id);
+const updated = await lofi.todoUpdate({
+  updates: [
+    { id: audit, status: "done" },
+    { id: third, status: "in_progress", note: "parallel" }
+  ]
+});
+return updated;
+"#,
+        ),
+        text_response("todo turn one done"),
+        // Turn 2 (resumed TUI): verify lofi.todoList() restored from transcript.
+        tool_response("todo-turn-2", "return await lofi.todoList();"),
+        text_response("todo resumed done"),
+    ]);
+    let fixture = Fixture::new(&server);
+
+    // Interactive TUI session: live checklist above input + footer + /todo dialog.
+    let mut tui = fixture.spawn(&[]);
+    tui.submit("track my tasks");
+    tui.wait_for("todo turn one done", WAIT);
+    tui.wait_for("Tasks 1/3", WAIT);
+    tui.wait_for("Wire backend", WAIT);
+    tui.submit("/todo");
+    tui.wait_for("Tasks (1/3)", WAIT);
+    tui.send(b"q");
+    let close_start = std::time::Instant::now();
+    while tui.screen_text().contains("Tasks (1/3)") {
+        assert!(
+            close_start.elapsed() < WAIT,
+            "timed out closing /todo modal:\n{}",
+            tui.screen_text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    tui.submit("/quit");
+    tui.wait_exit();
+
+    // Resumed TUI session restores checklist from transcript TodoState.
+    let mut resumed = fixture.spawn(&["--continue"]);
+    resumed.wait_for("Tasks 1/3", WAIT);
+    resumed.submit("check restored todos");
+    resumed.wait_for("todo resumed done", WAIT);
+    resumed.submit("/quit");
+    resumed.wait_exit();
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[3].body.contains("Audit schema") && requests[3].body.contains("Wire backend"),
+        "resumed todoList did not carry restored items: {}",
+        requests[3].body
+    );
+}
+
+#[test]
+fn todo_checklist_streams_in_print_mode_and_survives_continue() {
+    // Print mode JSONL streams `todo` events and --print --continue restores todos.
+    let print_server = MockServer::start(vec![
+        tool_response(
+            "print-todo-1",
+            r#"
+const set = await lofi.todoSet({ items: ["Step A", "Step B"] });
+return await lofi.todoUpdate({ id: set.items[0].id, status: "done" });
+"#,
+        ),
+        text_response("print todo one"),
+        tool_response("print-todo-2", "return await lofi.todoList();"),
+        text_response("print todo two"),
+    ]);
+    let print_fixture = Fixture::new(&print_server);
+    let out1 = print_fixture.output(&[
+        "--print",
+        "start checklist",
+        "--session",
+        "--output-format",
+        "jsonl",
+    ]);
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        stdout1.contains(r#""type":"todo""#) && stdout1.contains("Step A"),
+        "expected jsonl todo event in stdout: {stdout1}"
+    );
+
+    let out2 = print_fixture.output(&["--print", "resume checklist", "--continue"]);
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let print_reqs = print_server.requests();
+    assert_eq!(print_reqs.len(), 4);
+    assert!(
+        print_reqs[3].body.contains("Step A") && print_reqs[3].body.contains("Step B"),
+        "print --continue did not restore todoList: {}",
+        print_reqs[3].body
+    );
+}
+
+#[test]
+fn todo_checklist_hides_once_every_item_is_done() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "todo-hide-1",
+            r#"
+await lofi.todoSet({ items: ["Step A", "Step B"] });
+"#,
+        ),
+        text_response("todo hide planned"),
+        tool_response(
+            "todo-hide-2",
+            r#"
+const list = await lofi.todoList();
+return await lofi.todoUpdate({
+  updates: list.items.map((item) => ({ id: item.id, status: "done" }))
+});
+"#,
+        ),
+        text_response("todo hide done"),
+    ]);
+    let fixture = Fixture::new(&server);
+
+    let mut tui = fixture.spawn(&[]);
+    tui.submit("plan my tasks");
+    tui.wait_for("todo hide planned", WAIT);
+    tui.wait_for("Tasks 0/2", WAIT);
+    tui.submit("finish my tasks");
+    tui.wait_for("todo hide done", WAIT);
+    let start = std::time::Instant::now();
+    while tui.screen_text().contains("Tasks ") {
+        assert!(
+            start.elapsed() < WAIT,
+            "settled checklist stayed on screen:\n{}",
+            tui.screen_text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // Hidden from the live block, still there for the reader.
+    tui.submit("/todo");
+    tui.wait_for("Tasks (2/2)", WAIT);
+    tui.wait_for("Step B", WAIT);
+    tui.send(b"q");
+    let close_start = std::time::Instant::now();
+    while tui.screen_text().contains("Tasks (2/2)") {
+        assert!(
+            close_start.elapsed() < WAIT,
+            "timed out closing /todo modal:\n{}",
+            tui.screen_text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    tui.submit("/quit");
+    tui.wait_exit();
+}

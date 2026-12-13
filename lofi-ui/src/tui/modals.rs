@@ -563,6 +563,7 @@ pub(crate) enum ActiveModal {
     Paths(PickerList<lofi_core::paths::PathRow>),
     Service(PickerList<ServiceTier>),
     Theme(PickerList<lofi_types::ThemeMode>),
+    Todo(PickerList<lofi_types::TodoItem>),
     Background(Box<BackgroundModalState>),
     Info(InfoModal),
 }

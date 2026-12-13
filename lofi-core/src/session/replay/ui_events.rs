@@ -241,6 +241,7 @@ fn replay_visible_events(visible: &[&SessionEvent], mut emit: impl FnMut(AgentEv
             | SessionEventKind::Cursor { .. }
             | SessionEventKind::RunSettled { .. }
             | SessionEventKind::TimerState { .. }
+            | SessionEventKind::TodoState { .. }
             | SessionEventKind::Unknown => {}
             SessionEventKind::Compaction {
                 summarized,

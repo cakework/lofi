@@ -23,7 +23,8 @@ pub(super) mod prim;
 use modals::{
     render_background_modal, render_confirm_modal, render_info_modal, render_model_picker,
     render_paths_picker, render_picker, render_policy_picker, render_service_picker,
-    render_slash_complete, render_theme_picker, render_thinking_picker, render_tree_picker,
+    render_slash_complete, render_theme_picker, render_thinking_picker, render_todo_modal,
+    render_tree_picker,
 };
 
 #[allow(unused_imports)] // used by tests and render harnesses
@@ -147,6 +148,7 @@ pub(crate) fn render(f: &mut Frame, app: &mut App) {
         Some(ActiveModal::Paths(picker)) => render_paths_picker(f, area, app, picker),
         Some(ActiveModal::Service(picker)) => render_service_picker(f, area, app, picker),
         Some(ActiveModal::Theme(picker)) => render_theme_picker(f, area, app, picker),
+        Some(ActiveModal::Todo(picker)) => render_todo_modal(f, area, app, picker),
         Some(ActiveModal::Background(_)) => render_background_modal(f, area, app),
         Some(ActiveModal::Info(_)) => render_info_modal(f, area, app),
     }

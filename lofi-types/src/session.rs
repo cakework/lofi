@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ContextUsage, Message, NativeToolRecord, RunModel, StopReason, Usage};
+use crate::{ContextUsage, Message, NativeToolRecord, RunModel, StopReason, TodoItem, Usage};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -148,6 +148,13 @@ pub enum SessionEventKind {
     /// the model and the transcript renderer.
     TimerState {
         timers: Vec<TimerRecord>,
+    },
+    /// The whole session task checklist, appended whenever it changes. The
+    /// last record on the selected lineage is what a resume or `/tree`
+    /// rollback restores, so a cleared list persists as an empty vec.
+    /// Invisible to the model and the transcript renderer.
+    TodoState {
+        items: Vec<TodoItem>,
     },
     /// Spend of subagent runs that settled since the last record, as deltas.
     /// Accounting only: it never enters the model context.

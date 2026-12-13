@@ -24,6 +24,7 @@ pub(crate) mod memory;
 pub mod skills;
 mod steer;
 mod timers;
+mod todos;
 pub(crate) mod truncate;
 mod write;
 
@@ -41,6 +42,7 @@ pub use jobs::{
 };
 pub use steer::STEER_OPT_OUT;
 pub use timers::{TimerInfo, TimerRegistry};
+pub use todos::{TodoPatch, TodoRegistry};
 pub(crate) use truncate::{format_size, truncate_head_with};
 pub use truncate::{truncate_tail_with, Truncated};
 

@@ -284,6 +284,43 @@ Drop every pending `notifyAt` and `notifyEvery` timer of this caller. Subagents 
 
 **Returns:** `{ ok, cancelled }` — count of timers dropped.
 
+## lofi.todoSet({ items })
+
+Set the session task checklist. An item keeps the id it had when its title comes back, so re-sending the same list to change statuses does not renumber anything; a new title gets a new id. Ids are handles in the same shape as job and subagent ids, and they never order the list.
+
+**Parameters:**
+- `items` (array, required) — at most 50 entries; each entry is a title string (defaulting to `"pending"`) or `{ title, status?, note? }`. Pass `[]` to clear the checklist. `status` is `"pending"`, `"in_progress"`, `"done"`, `"skipped"`, or `"failed"`. `title` is at most 200 characters; `note` is at most 500 characters.
+
+**Returns:** `{ ok, items }` — each item is `{ id, title, status, note? }`. Multiple items may be `"in_progress"` concurrently. Unavailable inside child subagents (`{ ok: false, status: "unavailable", error }`). Changes render live in the TUI above the prompt and hide once every item is done or skipped (`/todo` still lists them all), persist in the session transcript (restored on `--resume` and `/tree` rollback), and survive compaction in the `[Tasks]` summary section.
+
+## lofi.todoUpdate({ id, status?, title?, note? } | { updates })
+
+Update one or more task checklist items atomically by id.
+
+**Parameters:**
+- Single form: `{ id, status?, title?, note? }` — `id` is the handle returned by `todoSet`, `todoAdd`, or `todoList`. Pass `note: null` or `""` to clear a note.
+- Batch form: `{ updates: [{ id, status?, title?, note? }, ...] }` — validates every id and field before committing any change.
+
+**Returns:** `{ ok, items }`.
+
+## lofi.todoAdd({ title, status?, after?, note? })
+
+Append or insert one task checklist item.
+
+**Parameters:**
+- `title` (string, required) — non-empty, at most 200 characters.
+- `status` (string, optional, default `"pending"`) — `"pending"`, `"in_progress"`, `"done"`, `"skipped"`, or `"failed"`.
+- `after` (string, optional) — handle of the existing item to insert immediately after; omit to append.
+- `note` (string, optional) — at most 500 characters.
+
+**Returns:** `{ ok, id, items }` — `id` is the new item's handle.
+
+## lofi.todoList()
+
+Return the current session task checklist.
+
+**Returns:** `{ ok, items }`.
+
 ## lofi.tmpDir
 
 String property: absolute path to the per-session read/write tmp directory used for `lofi.bash`/`lofi.jobSpawn` full-output logs and agent scratch files. Accessible by file tools without a grant prompt.

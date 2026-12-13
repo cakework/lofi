@@ -57,6 +57,8 @@ impl App {
             render_profile: Box::default(),
             timers_recorded: Vec::new(),
             resumed_timers: Vec::new(),
+            resumed_todos: Vec::new(),
+            todo_compact: false,
             stale_jobs: Vec::new(),
         }
     }
@@ -309,6 +311,10 @@ impl App {
                 return;
             }
             AgentEvent::Compaction { .. } => self.usage.mark_compacted(),
+            AgentEvent::TodoUpdated { items } => {
+                self.refresh_todo_modal(items);
+                return;
+            }
             _ => {}
         }
         // `UserShellStart` (live) opens the standalone turn; a finished

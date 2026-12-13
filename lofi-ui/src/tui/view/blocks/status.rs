@@ -112,6 +112,97 @@ pub(super) fn running_rows(
         .collect()
 }
 
+/// Cap on live checklist rows rendered above the prompt so large checklists
+/// never crowd out the transcript; `/todo` always shows every item.
+const MAX_LIVE_TODO_ROWS: usize = 10;
+
+pub(in crate::tui::view) fn todo_status_glyph(status: lofi_types::TodoStatus) -> &'static str {
+    match status {
+        lofi_types::TodoStatus::Done => "✓",
+        lofi_types::TodoStatus::InProgress => "●",
+        lofi_types::TodoStatus::Pending => "○",
+        lofi_types::TodoStatus::Failed => "✗",
+        lofi_types::TodoStatus::Skipped => "–",
+    }
+}
+
+/// Live checklist rows rendered in the pinned work block above the prompt.
+/// A settled checklist (every item done or skipped) renders no rows.
+pub(super) fn todo_rows(cx: &Cx, todos: &[lofi_types::TodoItem], compact: bool) -> Vec<RenderLine> {
+    // A finished checklist is history: the rows leave the screen once no
+    // item is pending, active, or failed. /todo still shows every item.
+    if todos.is_empty() || lofi_types::checklist_settled(todos) {
+        return Vec::new();
+    }
+    let t = cx.theme;
+    let body_w = cx.width.saturating_sub(2);
+    let done = todos.iter().filter(|item| item.status.is_done()).count();
+    let total = todos.len();
+    let gutter = || vec![Span::styled("┆ ", Style::new().fg(t.info))];
+
+    if compact {
+        let active: Vec<&str> = todos
+            .iter()
+            .filter(|item| item.status.is_active())
+            .map(|item| item.title.as_str())
+            .collect();
+        let summary = match active.as_slice() {
+            [] => format!("Tasks {done}/{total}"),
+            [first] => format!("Tasks {done}/{total} · {}", prim::one_line(first)),
+            [first, rest @ ..] => format!(
+                "Tasks {done}/{total} · {} (+{})",
+                prim::one_line(first),
+                rest.len()
+            ),
+        };
+        return vec![prim::rline(
+            gutter(),
+            vec![Span::styled(clip(&summary, body_w), t.muted_style())],
+        )];
+    }
+
+    let mut out = Vec::with_capacity(todos.len().min(MAX_LIVE_TODO_ROWS) + 2);
+    out.push(prim::rline(
+        gutter(),
+        vec![
+            Span::styled("Tasks ", t.muted_style()),
+            Span::styled(format!("{done}/{total}"), t.subtle_style()),
+        ],
+    ));
+
+    let shown = todos.len().min(MAX_LIVE_TODO_ROWS);
+    for item in &todos[..shown] {
+        let glyph = todo_status_glyph(item.status);
+        let (icon_style, title_style) = match item.status {
+            lofi_types::TodoStatus::Done => (Style::new().fg(t.success), t.subtle_style()),
+            lofi_types::TodoStatus::InProgress => {
+                (Style::new().fg(active_indicator(t)), t.text_style())
+            }
+            lofi_types::TodoStatus::Pending => (t.muted_style(), t.muted_style()),
+            lofi_types::TodoStatus::Failed => (Style::new().fg(t.error), Style::new().fg(t.error)),
+            lofi_types::TodoStatus::Skipped => (t.subtle_style(), t.subtle_style()),
+        };
+        let prefix = format!("  {glyph} ");
+        let title_room = body_w.saturating_sub(prim::width(&prefix));
+        let title = clip(&prim::one_line(&item.title), title_room);
+        out.push(prim::rline(
+            gutter(),
+            vec![
+                Span::styled(prefix, icon_style),
+                Span::styled(title, title_style),
+            ],
+        ));
+    }
+    if todos.len() > shown {
+        let more = format!("  … +{} more (/todo)", todos.len() - shown);
+        out.push(prim::rline(
+            gutter(),
+            vec![Span::styled(clip(&more, body_w), t.subtle_style())],
+        ));
+    }
+    out
+}
+
 /// A running item's row at `cx.width`: the label on the left, the columns it
 /// still affords on the right edge, and at least one blank cell between them.
 fn work_row(cx: &Cx, label: &str, columns: &[String]) -> RenderLine {

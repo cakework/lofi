@@ -25,6 +25,7 @@ pub(super) fn bind_tools<'js>(
     bind_file_tools(ctx, lofi, tools)?;
     bind_job_tools(ctx, lofi, tools)?;
     bind_time_tools(ctx, lofi, tools)?;
+    bind_todo_tools(ctx, lofi, tools)?;
     bind_recall_tool(ctx, lofi, tools, recall)?;
     bind_result_tool(ctx, lofi, tools, result)?;
     bind_skills_tools(ctx, lofi, tools, skills_dir)?;
@@ -647,6 +648,143 @@ fn bind_time_tools<'js>(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
+fn bind_todo_tools<'js>(
+    ctx: &Ctx<'js>,
+    lofi: &Object<'js>,
+    tools: &Arc<BuiltinTools>,
+) -> rquickjs::Result<()> {
+    let t = tools.clone();
+    lofi.set(
+        "todoSet",
+        Function::new(
+            ctx.clone(),
+            Async(move |args: Value| {
+                let t = t.clone();
+                let a = js_to_json(&args);
+                let label = a
+                    .get("items")
+                    .and_then(Json::as_array)
+                    .map_or_else(String::new, |arr| format!("{} items", arr.len()));
+                async move {
+                    let id = t.next_tool_id();
+                    t.emit(ToolEvent::Start {
+                        id,
+                        name: "todoSet".into(),
+                        args: label,
+                    });
+                    let res = t.todo_set(&a);
+                    let (result, is_error) = tool_preview(&res);
+                    t.emit(ToolEvent::End {
+                        id,
+                        result,
+                        is_error,
+                    });
+                    tool_result(res)
+                }
+            }),
+        )?,
+    )?;
+
+    let t = tools.clone();
+    lofi.set(
+        "todoUpdate",
+        Function::new(
+            ctx.clone(),
+            Async(move |args: Value| {
+                let t = t.clone();
+                let a = js_to_json(&args);
+                let label = if let Some(arr) = a.get("updates").and_then(Json::as_array) {
+                    format!("{} updates", arr.len())
+                } else if let Some(id) = a.get("id").and_then(item_handle) {
+                    match a.get("status").and_then(Json::as_str) {
+                        Some(status) => format!("{id} -> {status}"),
+                        None => id,
+                    }
+                } else {
+                    String::new()
+                };
+                async move {
+                    let id = t.next_tool_id();
+                    t.emit(ToolEvent::Start {
+                        id,
+                        name: "todoUpdate".into(),
+                        args: label,
+                    });
+                    let res = t.todo_update(&a);
+                    let (result, is_error) = tool_preview(&res);
+                    t.emit(ToolEvent::End {
+                        id,
+                        result,
+                        is_error,
+                    });
+                    tool_result(res)
+                }
+            }),
+        )?,
+    )?;
+
+    let t = tools.clone();
+    lofi.set(
+        "todoAdd",
+        Function::new(
+            ctx.clone(),
+            Async(move |args: Value| {
+                let t = t.clone();
+                let a = js_to_json(&args);
+                let label = a
+                    .get("title")
+                    .and_then(Json::as_str)
+                    .map_or_else(String::new, |s| cap_first_line(s, 120));
+                async move {
+                    let id = t.next_tool_id();
+                    t.emit(ToolEvent::Start {
+                        id,
+                        name: "todoAdd".into(),
+                        args: label,
+                    });
+                    let res = t.todo_add(&a);
+                    let (result, is_error) = tool_preview(&res);
+                    t.emit(ToolEvent::End {
+                        id,
+                        result,
+                        is_error,
+                    });
+                    tool_result(res)
+                }
+            }),
+        )?,
+    )?;
+
+    let t = tools.clone();
+    lofi.set(
+        "todoList",
+        Function::new(
+            ctx.clone(),
+            Async(move |_: Opt<Value>| {
+                let t = t.clone();
+                async move {
+                    let id = t.next_tool_id();
+                    t.emit(ToolEvent::Start {
+                        id,
+                        name: "todoList".into(),
+                        args: String::new(),
+                    });
+                    let res = Ok(t.todo_list());
+                    let (result, is_error) = tool_preview(&res);
+                    t.emit(ToolEvent::End {
+                        id,
+                        result,
+                        is_error,
+                    });
+                    tool_result(res)
+                }
+            }),
+        )?,
+    )?;
+    Ok(())
+}
+
 fn bind_skills_tools<'js>(
     ctx: &Ctx<'js>,
     lofi: &Object<'js>,
@@ -830,6 +968,20 @@ fn parse_read_opts(opts: Opt<Value>) -> (Option<u64>, Option<u64>) {
     let offset = obj.get("offset").and_then(serde_json::Value::as_u64);
     let limit = obj.get("limit").and_then(serde_json::Value::as_u64);
     (offset, limit)
+}
+
+/// A checklist id as the model wrote it: a handle string, or a number a model
+/// echoed back.
+/// The item handle as the call label shows it: the same base-36 form the
+/// tool reply uses, so a model that sent a bare number does not see the label
+/// name an item the reply calls something else.
+fn item_handle(value: &Json) -> Option<String> {
+    let id = match value {
+        Json::String(text) => lofi_types::parse_short_id(text),
+        Json::Number(number) => number.as_u64(),
+        _ => None,
+    };
+    id.map(lofi_types::short_id)
 }
 
 fn cap_first_line(s: &str, cap: usize) -> String {

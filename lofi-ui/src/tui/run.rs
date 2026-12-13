@@ -394,6 +394,11 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
         executor
             .timers()
             .restore(&std::mem::take(&mut app.resumed_timers));
+        let resumed_todos = std::mem::take(&mut app.resumed_todos);
+        if !resumed_todos.is_empty() {
+            executor.todos().restore(resumed_todos);
+        }
+        app.lifecycle.set_todos(executor.todos());
         app.executor = Some(executor);
         agent = Some(a);
     }

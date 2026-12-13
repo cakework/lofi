@@ -33,11 +33,13 @@ pub(crate) use lofi_code::compact_hook::CodeCompactionHook;
 pub use lofi_code::policy::{default_mode as default_approval_mode, PolicyOverride, RefusalCount};
 pub use lofi_code::tools::{
     JobAttributes, JobColor, JobInfo, JobNotice, JobRegistry, JobScreen, JobScreenLine, JobSpan,
-    JobStyle, TimerInfo, TimerRegistry,
+    JobStyle, TimerInfo, TimerRegistry, TodoPatch, TodoRegistry,
 };
 pub use lofi_code::ConfirmReason;
 pub use lofi_error::{Error, Result};
-pub use lofi_types::{BashApprovalMode, CompactBlock, CompactionHook, SummarySection};
+pub use lofi_types::{
+    BashApprovalMode, CompactBlock, CompactionHook, SummarySection, TodoItem, TodoStatus,
+};
 pub use lofi_types::{Config, SessionEvent};
 pub use models::ModelRegistry;
 pub use shell::{run_user_shell_command, UserShellResult};

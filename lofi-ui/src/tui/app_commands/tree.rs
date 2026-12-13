@@ -254,18 +254,23 @@ impl App {
                 }
             }
         }
-        match lofi_core::session::replay::timer_records_at(cursor, index) {
-            Ok(timers) => {
+        match lofi_core::session::replay::lineage_state_at(cursor, index) {
+            Ok(state) => {
                 // Restored as recorded, the same way a resume restores them:
                 // a wake-up is owed whether or not its moment passed while
                 // another branch was showing, and a timer dropped here would
                 // be one the selected transcript still lists.
                 if let Some(registry) = self.timers() {
-                    registry.restore(&timers);
+                    registry.restore(&state.timers);
                 }
-                self.timers_recorded.clone_from(&timers);
+                self.timers_recorded.clone_from(&state.timers);
+                if let Some(registry) = self.todos() {
+                    registry.restore(state.todos.clone());
+                }
+                self.resumed_todos.clone_from(&state.todos);
+                self.refresh_todo_modal(state.todos);
             }
-            Err(error) => self.notify(NotifyKind::Error, format!("restore branch timers: {error}")),
+            Err(error) => self.notify(NotifyKind::Error, format!("restore branch state: {error}")),
         }
     }
 

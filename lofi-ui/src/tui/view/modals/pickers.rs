@@ -480,6 +480,86 @@ pub(in crate::tui::view) fn render_paths_picker(
     );
 }
 
+pub(in crate::tui::view) fn render_todo_modal(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    picker: &PickerList<lofi_types::TodoItem>,
+) {
+    let t = app.theme;
+    let done = picker
+        .items
+        .iter()
+        .filter(|item| item.status.is_done())
+        .count();
+    let title = if picker.items.is_empty() {
+        " Tasks ".to_string()
+    } else {
+        format!(" Tasks ({done}/{}) ", picker.items.len())
+    };
+    let help = " ↑/↓ move  s active  d done  f fail  p pending  c compact  x clear  esc close ";
+    let content_w = picker
+        .items
+        .iter()
+        .map(|item| {
+            let note = item
+                .note
+                .as_deref()
+                .map_or_else(String::new, |n| format!(" — {n}"));
+            format!(
+                "{} {}{}",
+                blocks::todo_status_glyph(item.status),
+                item.title,
+                note
+            )
+        })
+        .map(|r| prim::width(&r))
+        .max()
+        .unwrap_or(24);
+    render_list_frame(
+        f,
+        area,
+        t,
+        &title,
+        help,
+        picker,
+        content_w,
+        20,
+        |content_width| {
+            if picker.items.is_empty() {
+                return vec![ListItem::new(Span::styled(
+                    "(no tasks — the agent creates one with lofi.todoSet)",
+                    t.muted_style(),
+                ))];
+            }
+            picker
+                .items
+                .iter()
+                .map(|item| {
+                    let glyph = blocks::todo_status_glyph(item.status);
+                    let style = match item.status {
+                        lofi_types::TodoStatus::Done => Style::new().fg(t.success),
+                        lofi_types::TodoStatus::InProgress => t.text_style(),
+                        lofi_types::TodoStatus::Pending => t.muted_style(),
+                        lofi_types::TodoStatus::Failed => Style::new().fg(t.error),
+                        lofi_types::TodoStatus::Skipped => t.subtle_style(),
+                    };
+                    let raw = match &item.note {
+                        Some(note) => format!(
+                            "{glyph} {} — {}",
+                            prim::one_line(&item.title),
+                            prim::one_line(note)
+                        ),
+                        None => format!("{glyph} {}", prim::one_line(&item.title)),
+                    };
+                    let text = prim::truncate(&raw, content_width);
+                    ListItem::new(Span::styled(text, style))
+                })
+                .collect()
+        },
+    );
+}
+
 pub(in crate::tui::view) fn render_policy_picker(
     f: &mut Frame,
     area: Rect,

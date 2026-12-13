@@ -181,9 +181,12 @@ impl ToolExecutor {
                 Arc::new(Mutex::new(HashMap::new()));
             let native_records: Arc<Mutex<Vec<NativeToolRecord>>> =
                 Arc::new(Mutex::new(Vec::new()));
+            let latest_todos: Arc<Mutex<Option<Vec<lofi_types::TodoItem>>>> =
+                Arc::new(Mutex::new(None));
             let on_tool_event: Arc<dyn Fn(ToolEvent) + Send + Sync> = {
                 let native_pending = native_pending.clone();
                 let native_records = native_records.clone();
+                let latest_todos = latest_todos.clone();
                 let retain_records = native_cursor.is_some();
                 let event_parent = parent.clone();
                 Arc::new(move |ev: ToolEvent| match ev {
@@ -220,6 +223,12 @@ impl ToolExecutor {
                             result: display_result,
                             is_error,
                         });
+                    }
+                    ToolEvent::TodoUpdated(items) => {
+                        if retain_records {
+                            *lock(&latest_todos) = Some(items.clone());
+                        }
+                        let _ = native_tx.send(AgentEvent::TodoUpdated { items });
                     }
                 }) as Arc<dyn Fn(ToolEvent) + Send + Sync>
             };
@@ -569,6 +578,13 @@ impl ToolExecutor {
                     let _ = relay_tx.send(AgentEvent::Notice(format!(
                         "transcript write failed for native tool result: {error}"
                     )));
+                }
+                if let Some(items) = lock(&latest_todos).take() {
+                    if let Err(error) = cursor.record_todo_state(&items) {
+                        let _ = relay_tx.send(AgentEvent::Notice(format!(
+                            "transcript write failed for task checklist: {error}"
+                        )));
+                    }
                 }
             }
             let elapsed_ms = dispatch.elapsed().as_millis() as u64;

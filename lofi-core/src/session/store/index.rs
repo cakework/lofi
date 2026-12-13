@@ -155,6 +155,9 @@ pub enum IndexKind {
     /// The pending wake-up timer set; a resume re-arms the last one on the
     /// lineage. Never model- or display-visible.
     TimerState,
+    /// The session task checklist; a resume or `/tree` rollback restores the
+    /// last one on the lineage. Never model- or display-visible.
+    TodoState,
     Other,
 }
 
@@ -184,6 +187,7 @@ pub(super) fn index_kind(kind_type: &str, role: Option<&str>) -> IndexKind {
         "subagent_usage" => IndexKind::SubagentUsage,
         "run_settled" => IndexKind::RunSettled,
         "timer_state" => IndexKind::TimerState,
+        "todo_state" => IndexKind::TodoState,
         _ => IndexKind::Other,
     }
 }
@@ -214,6 +218,7 @@ pub(super) fn index_kind_for_event(kind: &SessionEventKind) -> IndexKind {
         SessionEventKind::SubagentUsage { .. } => IndexKind::SubagentUsage,
         SessionEventKind::RunSettled { .. } => IndexKind::RunSettled,
         SessionEventKind::TimerState { .. } => IndexKind::TimerState,
+        SessionEventKind::TodoState { .. } => IndexKind::TodoState,
         SessionEventKind::JobStarted { .. } | SessionEventKind::JobFinished { .. } => {
             IndexKind::JobLifecycle
         }

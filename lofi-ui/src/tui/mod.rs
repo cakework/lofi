@@ -191,6 +191,7 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/session", "show session info"),
     ("/subagent", "list subagents, view a transcript"),
     ("/timer", "list pending timers"),
+    ("/todo", "view and manage the task checklist"),
     ("/tree", "roll back to a past turn"),
     ("/model", "switch the active model"),
     ("/policy", "change bash approval mode for this session"),
@@ -260,6 +261,11 @@ pub(crate) struct App {
     /// The timer set the selected lineage recorded. Startup re-arms it once
     /// the agent hands the registry over; a `/resume` switch already has one.
     resumed_timers: Vec<lofi_types::TimerRecord>,
+    /// The task checklist the selected lineage recorded before the executor
+    /// attaches, or when running without an executor in tests.
+    resumed_todos: Vec<lofi_types::TodoItem>,
+    /// Collapse the pinned live checklist above the input to one summary row.
+    todo_compact: bool,
     /// Jobs a resumed transcript opened but never closed. They are gone
     /// with the previous process, so the jobs tab lists them as stale.
     stale_jobs: Vec<OutstandingJob>,
@@ -284,6 +290,17 @@ impl App {
         self.executor
             .as_ref()
             .map(lofi_core::agent::ToolExecutor::timers)
+    }
+
+    pub(crate) fn todos(&self) -> Option<lofi_core::TodoRegistry> {
+        self.executor
+            .as_ref()
+            .map(lofi_core::agent::ToolExecutor::todos)
+    }
+
+    pub(crate) fn todos_snapshot(&self) -> Vec<lofi_types::TodoItem> {
+        self.todos()
+            .map_or_else(|| self.resumed_todos.clone(), |reg| reg.snapshot())
     }
 
     pub(crate) fn subagents(&self) -> Option<lofi_core::SubagentRegistry> {
@@ -342,12 +359,17 @@ impl App {
         index: &[store::SessionIndexEntry],
     ) -> Result<Vec<OutstandingJob>> {
         let stale = lofi_core::session::replay::outstanding_jobs_at(cursor, index)?;
-        let timers = lofi_core::session::replay::timer_records_at(cursor, index)?;
+        let lineage = lofi_core::session::replay::lineage_state_at(cursor, index)?;
         if let Some(registry) = self.timers() {
-            registry.restore(&timers);
+            registry.restore(&lineage.timers);
         }
-        self.timers_recorded.clone_from(&timers);
-        self.resumed_timers = timers;
+        self.timers_recorded.clone_from(&lineage.timers);
+        self.resumed_timers = lineage.timers;
+        if let Some(registry) = self.todos() {
+            registry.restore(lineage.todos.clone());
+        }
+        self.resumed_todos.clone_from(&lineage.todos);
+        self.refresh_todo_modal(lineage.todos);
         self.stale_jobs.clone_from(&stale);
         Ok(stale)
     }

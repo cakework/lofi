@@ -116,6 +116,12 @@ pub(crate) fn encode(event: &AgentEvent) -> Option<Value> {
         }),
         AgentEvent::Error(message) => error(message),
         AgentEvent::Notice(message) => json!({ "type": "notice", "message": message }),
+        // Items carry the base-36 handle: the raw u64 is above 2^53, so a
+        // JavaScript or jq consumer would round it.
+        AgentEvent::TodoUpdated { items } => json!({
+            "type": "todo",
+            "items": items.iter().map(lofi_types::TodoItem::to_json).collect::<Vec<_>>(),
+        }),
         AgentEvent::ThinkingEnd { .. }
         | AgentEvent::ToolInputDelta { .. }
         | AgentEvent::ContextPressure { .. }
@@ -199,6 +205,27 @@ mod tests {
             elapsed_ms: 7,
             refused,
         }
+    }
+
+    #[test]
+    fn todo_items_encode_the_handle_not_the_raw_id() {
+        let items = vec![lofi_types::TodoItem {
+            id: 1_786_294_694_788_353_138,
+            title: "Wire API".to_string(),
+            status: lofi_types::TodoStatus::InProgress,
+            note: Some("bind.rs".to_string()),
+        }];
+        let encoded = encode(&AgentEvent::TodoUpdated { items }).unwrap();
+        let item = &encoded["items"][0];
+        assert_eq!(item["id"], "dkkkme3mpilu");
+        assert_eq!(
+            lofi_types::parse_short_id("dkkkme3mpilu"),
+            Some(1_786_294_694_788_353_138),
+            "the handle round-trips to the stored id"
+        );
+        assert_eq!(item["title"], "Wire API");
+        assert_eq!(item["status"], "in_progress");
+        assert_eq!(item["note"], "bind.rs");
     }
 
     fn assert_encodes(events: &[AgentEvent], expected: &[Value]) {

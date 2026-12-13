@@ -678,7 +678,7 @@ async fn hook_backed_tools_emit_tool_events() {
         .iter()
         .filter_map(|e| match e {
             ToolEvent::Start { name, .. } => Some(name.as_str()),
-            ToolEvent::End { .. } => None,
+            ToolEvent::End { .. } | ToolEvent::TodoUpdated(_) => None,
         })
         .collect();
     started.sort_unstable();
@@ -691,14 +691,14 @@ async fn hook_backed_tools_emit_tool_events() {
         .iter()
         .filter_map(|e| match e {
             ToolEvent::Start { id, .. } => Some(*id),
-            ToolEvent::End { .. } => None,
+            ToolEvent::End { .. } | ToolEvent::TodoUpdated(_) => None,
         })
         .collect();
     let ends: Vec<(u64, bool)> = evs
         .iter()
         .filter_map(|e| match e {
             ToolEvent::End { id, is_error, .. } => Some((*id, *is_error)),
-            ToolEvent::Start { .. } => None,
+            ToolEvent::Start { .. } | ToolEvent::TodoUpdated(_) => None,
         })
         .collect();
     assert_eq!(ends.len(), ids.len(), "each start needs an end: {evs:?}");

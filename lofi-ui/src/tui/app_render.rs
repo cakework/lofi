@@ -203,12 +203,45 @@ impl App {
         Some(policy_mode_label(mode).to_string())
     }
 
-    /// Footer cost and active policy override, shown on the right edge of the
-    /// usage line. Includes the current turn's running cost (`turn_cost`) so a
-    /// multi-round turn shows a live total before `TurnEnd` folds it into `cost`.
+    /// Compact task checklist progress chip for the footer info line:
+    /// `3/7 <active title>` when an item is in progress, or `3/7` otherwise.
+    pub(crate) fn todo_badge(&self) -> Option<String> {
+        let items = self.todos_snapshot();
+        if items.is_empty() || lofi_types::checklist_settled(&items) {
+            return None;
+        }
+        let done = items.iter().filter(|item| item.status.is_done()).count();
+        let total = items.len();
+        let active: Vec<&str> = items
+            .iter()
+            .filter(|item| item.status.is_active())
+            .map(|item| item.title.as_str())
+            .collect();
+        match active.as_slice() {
+            [] => Some(format!("{done}/{total}")),
+            [first] => Some(format!(
+                "{done}/{total} {}",
+                view::prim::truncate(&view::prim::one_line(first), 28)
+            )),
+            [first, rest @ ..] => Some(format!(
+                "{done}/{total} {} (+{})",
+                view::prim::truncate(&view::prim::one_line(first), 22),
+                rest.len()
+            )),
+        }
+    }
+
+    /// Footer cost, active task progress, and policy override, shown on the
+    /// right edge of the usage line. Includes the current turn's running cost
+    /// (`turn_cost`) so a multi-round turn shows a live total before `TurnEnd`
+    /// folds it into `cost`.
     pub(crate) fn render_footer_cost(&self) -> Line<'static> {
         let t = self.theme;
         let mut spans = Vec::new();
+        if let Some(todo) = self.todo_badge() {
+            spans.push(Span::styled(todo, Style::new().fg(t.primary)));
+            spans.push(Span::styled(" · ", t.muted_style()));
+        }
         if let Some(badge) = self.policy_badge() {
             spans.push(Span::styled(badge, Style::new().fg(t.warn)));
             spans.push(Span::styled(" · ", t.muted_style()));

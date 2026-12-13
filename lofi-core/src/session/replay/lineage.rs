@@ -143,6 +143,52 @@ pub fn timer_records(events: &[SessionEvent]) -> Vec<lofi_types::TimerRecord> {
     latest
 }
 
+/// Lineage-scoped session state restored from the latest snapshot of each
+/// state kind along a selected branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineageState {
+    pub timers: Vec<lofi_types::TimerRecord>,
+    pub todos: Vec<lofi_types::TodoItem>,
+}
+
+/// Restore all lineage-scoped state snapshots (pending timers and task
+/// checklist) in one reverse scan over an indexed lineage, seeking to parse
+/// at most one event per state kind.
+/// # Errors
+/// Propagates cursor I/O failures.
+pub fn lineage_state_at(
+    cursor: &SessionCursor,
+    index: &[SessionIndexEntry],
+) -> lofi_error::Result<LineageState> {
+    let mut timer_offset = None;
+    let mut todo_offset = None;
+    for entry in index.iter().rev() {
+        match entry.kind {
+            IndexKind::TimerState if timer_offset.is_none() => timer_offset = Some(entry.offset),
+            IndexKind::TodoState if todo_offset.is_none() => todo_offset = Some(entry.offset),
+            _ => {}
+        }
+        if timer_offset.is_some() && todo_offset.is_some() {
+            break;
+        }
+    }
+    let timers = match timer_offset {
+        Some(offset) => match cursor.event_at(offset)?.kind {
+            SessionEventKind::TimerState { timers } => timers,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let todos = match todo_offset {
+        Some(offset) => match cursor.event_at(offset)?.kind {
+            SessionEventKind::TodoState { items } => items,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    Ok(LineageState { timers, todos })
+}
+
 /// The pending wake-up set a resume must re-arm: the last `TimerState`
 /// on the selected lineage, or empty when the session recorded none. Reads
 /// only the `TimerState` entries of an indexed lineage; `index` must be
@@ -153,18 +199,7 @@ pub fn timer_records_at(
     cursor: &SessionCursor,
     index: &[SessionIndexEntry],
 ) -> lofi_error::Result<Vec<lofi_types::TimerRecord>> {
-    // Only the last snapshot on the lineage matters, so read that one event.
-    let Some(entry) = index
-        .iter()
-        .rev()
-        .find(|entry| entry.kind == IndexKind::TimerState)
-    else {
-        return Ok(Vec::new());
-    };
-    match cursor.event_at(entry.offset)?.kind {
-        SessionEventKind::TimerState { timers } => Ok(timers),
-        _ => Ok(Vec::new()),
-    }
+    Ok(lineage_state_at(cursor, index)?.timers)
 }
 
 #[derive(Default)]

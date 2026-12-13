@@ -202,6 +202,8 @@ struct PrintTranscript {
     cursor: lofi_core::session::store::SessionCursor,
     /// Messages a resumed session already holds, oldest first.
     history: Vec<lofi_types::Message>,
+    /// Lineage task checklist restored on resume.
+    todos: Vec<lofi_types::TodoItem>,
 }
 
 impl PrintTranscript {
@@ -216,6 +218,10 @@ impl PrintTranscript {
     /// Hand the resumed history to the turn exactly once.
     fn take_history(&mut self) -> Vec<lofi_types::Message> {
         std::mem::take(&mut self.history)
+    }
+
+    fn take_todos(&mut self) -> Vec<lofi_types::TodoItem> {
+        std::mem::take(&mut self.todos)
     }
 }
 
@@ -239,20 +245,24 @@ fn open_transcript(
             let (sink, cursor, snapshot) = SessionSink::resume_by_id_in(store()?, &opts.root, id)?;
             let history =
                 replay::history_from_index(&cursor, &snapshot.index, snapshot.history_start)?;
+            let state = replay::lineage_state_at(&cursor, &snapshot.index)?;
             Ok(Some(PrintTranscript {
                 _sink: sink,
                 cursor,
                 history,
+                todos: state.todos,
             }))
         }
         PrintSession::Continue => match SessionSink::resume_last_in(store()?, &opts.root)? {
             Some((sink, cursor, snapshot)) => {
                 let history =
                     replay::history_from_index(&cursor, &snapshot.index, snapshot.history_start)?;
+                let state = replay::lineage_state_at(&cursor, &snapshot.index)?;
                 Ok(Some(PrintTranscript {
                     _sink: sink,
                     cursor,
                     history,
+                    todos: state.todos,
                 }))
             }
             // --continue with nothing to continue starts a session, the way
@@ -285,6 +295,7 @@ fn fresh_transcript(
         _sink: sink,
         cursor,
         history: Vec::new(),
+        todos: Vec::new(),
     })
 }
 
@@ -330,6 +341,11 @@ async fn run_print_turn(
         .as_mut()
         .map(PrintTranscript::take_history)
         .unwrap_or_default();
+    if let Some(todos) = transcript.as_mut().map(PrintTranscript::take_todos) {
+        if !todos.is_empty() {
+            agent.tool_executor().todos().restore(todos);
+        }
+    }
     if let Some(transcript) = &transcript {
         // The driver that kills this run needs the id to resume it, and the
         // record carries the same id for a driver that reads it afterwards.
@@ -341,6 +357,7 @@ async fn run_print_turn(
     let mut lifecycle =
         lofi_core::AgentLifecycle::new(agent.compaction(), agent.context_window().unwrap_or(0));
     lifecycle.set_workspace_root(opts.root.clone());
+    lifecycle.set_todos(agent.tool_executor().todos());
 
     let cursor = transcript.as_ref().map(PrintTranscript::cursor);
     let mut request =
@@ -479,7 +496,8 @@ async fn run_print_segment(
                 | AgentEvent::Compaction { .. }
                 | AgentEvent::UserShellStart { .. }
                 | AgentEvent::UserShellDelta(_)
-                | AgentEvent::UserShell { .. } => Ok(()),
+                | AgentEvent::UserShell { .. }
+                | AgentEvent::TodoUpdated { .. } => Ok(()),
                 AgentEvent::ContextPressure { resume, .. } => {
                     if resume {
                         // Outer loop compacts and continues silently.

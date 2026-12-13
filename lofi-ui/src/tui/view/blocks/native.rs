@@ -626,6 +626,38 @@ pub(super) fn native_body(nt: &NativeTool) -> NativeBody {
                 notice: b("done").then(|| "(end of events)".to_string()),
             }
         }
+        "todoSet" | "todoUpdate" | "todoAdd" | "todoList" => {
+            let lines = v
+                .get("items")
+                .and_then(|x| x.as_array())
+                .map_or_else(Vec::new, |items| {
+                    if items.is_empty() {
+                        return vec!["(empty)".to_string()];
+                    }
+                    items
+                        .iter()
+                        .map(|item| {
+                            let status = item.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                            let glyph = match status {
+                                "done" => "✓",
+                                "in_progress" => "●",
+                                "failed" => "✗",
+                                "skipped" => "–",
+                                _ => "○",
+                            };
+                            let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                            format!("{glyph} {title}")
+                        })
+                        .collect()
+                });
+            NativeBody {
+                lines,
+                numbered: false,
+                start_line: 1,
+                is_diff: false,
+                notice: None,
+            }
+        }
         _ => NativeBody {
             lines: split_lines(raw),
             numbered: false,

@@ -82,6 +82,10 @@ impl App {
                 self.open_background_modal(BackgroundTab::Timers);
                 true
             }
+            "/todo" | "/todos" => {
+                self.open_todo_modal();
+                true
+            }
             _ if cmd.starts_with('/') => {
                 self.notify(
                     NotifyKind::Error,
@@ -133,6 +137,7 @@ impl App {
         self.prompt.slash_complete = None;
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(in crate::tui) fn show_help(&mut self) {
         let t = self.theme;
         let mut lines = vec![info_section("Keys")];
@@ -217,6 +222,7 @@ impl App {
         ));
         lines.push(info_kv(t, "/subagent", "list subagents, view a transcript"));
         lines.push(info_kv(t, "/timer", "list pending timers"));
+        lines.push(info_kv(t, "/todo", "view and manage the task checklist"));
         lines.push(info_note(
             t,
             "ctrl+b opens the background dialog (subagents, jobs, timers) on an empty prompt.",
@@ -300,6 +306,9 @@ impl App {
         if let Err(error) = self.record_dropped_timers() {
             self.notify(NotifyKind::Warn, format!("record dropped timers: {error}"));
         }
+        if let Err(error) = self.record_dropped_todos() {
+            self.notify(NotifyKind::Warn, format!("record dropped tasks: {error}"));
+        }
         self.reset_session_jobs();
         self.record_subagent_spend();
         self.clear_subagents();
@@ -330,10 +339,17 @@ impl App {
         if let Some(timers) = self.timers() {
             timers.reset();
         }
+        if let Some(todos) = self.todos() {
+            todos.clear();
+        }
         self.timers_recorded.clear();
         self.resumed_timers.clear();
+        self.resumed_todos.clear();
         self.stale_jobs.clear();
-        if matches!(self.modal, Some(ActiveModal::Background(_))) {
+        if matches!(
+            self.modal,
+            Some(ActiveModal::Background(_) | ActiveModal::Todo(_))
+        ) {
             self.modal = None;
         }
         self.prompt_queue

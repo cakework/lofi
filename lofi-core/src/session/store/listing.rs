@@ -546,6 +546,7 @@ fn quick_entry_preview(path: &Path) -> Option<String> {
                     | "job_started"
                     | "job_finished"
                     | "timer_state"
+                    | "todo_state"
             ) || (matches!(event.kind.as_str(), "message" | "") && event.role == "system")
             {
                 continue;

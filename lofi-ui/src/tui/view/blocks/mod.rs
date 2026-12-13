@@ -17,6 +17,7 @@ mod tests;
 
 pub(in crate::tui) use native::cache_native_preview;
 pub(crate) use native::compact_native_previews;
+pub(in crate::tui::view) use status::todo_status_glyph;
 
 use exec::ExecBlock;
 use message::{AssistantText, NoticeMessage, Thinking, UserMessage};
@@ -135,6 +136,14 @@ pub fn render_work_block(
             }
             .lines(cx),
         );
+    }
+    let todos = cx.app.todos_snapshot();
+    let todo_lines = status::todo_rows(cx, &todos, cx.app.todo_compact);
+    if !todo_lines.is_empty() {
+        if !out.is_empty() {
+            out.push(prim::rblank());
+        }
+        out.extend(todo_lines);
     }
     let rows = running_rows(cx, jobs, subagents, timers);
     if !rows.is_empty() {

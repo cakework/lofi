@@ -191,6 +191,23 @@ impl store::SessionCursor {
         Ok(())
     }
 
+    /// Persist the whole session task checklist. The last record on the
+    /// lineage wins, so resume and `/tree` rollback restore the active list.
+    ///
+    /// # Errors
+    /// Propagates transcript serialization and I/O failures.
+    pub fn record_todo_state(&self, items: &[lofi_types::TodoItem]) -> Result<()> {
+        let mut events = [SessionEvent {
+            id: String::new(),
+            parent_id: None,
+            kind: SessionEventKind::TodoState {
+                items: items.to_vec(),
+            },
+        }];
+        self.append_events(&mut events)?;
+        Ok(())
+    }
+
     /// Mark the start of a turn before its first prompt, so a replay can
     /// settle the spend of a turn that ended without a marker.
     ///

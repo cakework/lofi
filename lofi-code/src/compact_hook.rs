@@ -56,6 +56,7 @@ fn skill_blurb(result: &str) -> String {
 #[derive(Default)]
 pub struct CodeCompactionHook {
     memory: PathBuf,
+    todos: Vec<lofi_types::TodoItem>,
 }
 
 impl CodeCompactionHook {
@@ -63,7 +64,32 @@ impl CodeCompactionHook {
     pub fn new(memory: impl Into<PathBuf>) -> Self {
         Self {
             memory: memory.into(),
+            todos: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_todos(mut self, todos: Vec<lofi_types::TodoItem>) -> Self {
+        self.todos = todos;
+        self
+    }
+
+    fn tasks_section(&self) -> Option<SummarySection> {
+        if self.todos.is_empty() {
+            return None;
+        }
+        let items = self
+            .todos
+            .iter()
+            .map(|item| match &item.note {
+                Some(note) => format!("[{}] {} ({})", item.status.as_str(), item.title, note),
+                None => format!("[{}] {}", item.status.as_str(), item.title),
+            })
+            .collect();
+        Some(SummarySection {
+            title: "Tasks".to_string(),
+            items,
+        })
     }
 
     fn workspace_memory(&self) -> Option<SummarySection> {
@@ -130,6 +156,9 @@ impl CompactionHook for CodeCompactionHook {
         }
 
         let mut sections: Vec<SummarySection> = self.workspace_memory().into_iter().collect();
+        if let Some(tasks) = self.tasks_section() {
+            sections.push(tasks);
+        }
         sections.push(SummarySection {
             title: "APIs Used".to_string(),
             items,
@@ -461,6 +490,31 @@ mod tests {
         let sections = hook.sections(&[call(vec![rec])]);
         let skills = sections.iter().find(|s| s.title == "Skills").unwrap();
         assert_eq!(skills.items, vec!["vanished"]);
+    }
+
+    #[test]
+    fn sections_include_tasks_checklist_when_present() {
+        let (_dir, hook) = hook();
+        let hook = hook.with_todos(vec![
+            lofi_types::TodoItem {
+                id: 1,
+                title: "Read config".into(),
+                status: lofi_types::TodoStatus::Done,
+                note: None,
+            },
+            lofi_types::TodoItem {
+                id: 2,
+                title: "Wire API".into(),
+                status: lofi_types::TodoStatus::InProgress,
+                note: Some("bind.rs".into()),
+            },
+        ]);
+        let sections = hook.sections(&[]);
+        let tasks = sections.iter().find(|s| s.title == "Tasks").unwrap();
+        assert_eq!(
+            tasks.items,
+            vec!["[done] Read config", "[in_progress] Wire API (bind.rs)"]
+        );
     }
 
     #[test]

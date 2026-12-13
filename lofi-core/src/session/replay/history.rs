@@ -18,8 +18,8 @@ pub fn agent_message_for_event(kind: &SessionEventKind) -> Option<Message> {
         SessionEventKind::JobStarted { .. } | SessionEventKind::JobFinished { .. } => None,
         // Accounting only; the model never sees subagent spend.
         SessionEventKind::SubagentUsage { .. } | SessionEventKind::TurnUsage { .. } => None,
-        // Host bookkeeping: the timer set lives outside the conversation.
-        SessionEventKind::TimerState { .. } => None,
+        // Host bookkeeping: timers and task checklists live outside the conversation.
+        SessionEventKind::TimerState { .. } | SessionEventKind::TodoState { .. } => None,
         SessionEventKind::Message(m) => Some(m.clone()),
         SessionEventKind::UserShell {
             command,

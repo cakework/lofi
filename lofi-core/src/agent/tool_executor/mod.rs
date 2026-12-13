@@ -63,6 +63,7 @@ pub struct ToolExecutor {
     pub(in crate::agent) memory: Option<lofi_types::HostFile>,
     pub(in crate::agent) jobs: lofi_code::tools::JobRegistry,
     pub(in crate::agent) timers: lofi_code::tools::TimerRegistry,
+    pub(in crate::agent) todos: lofi_code::tools::TodoRegistry,
     pub(in crate::agent) job_owner: Option<String>,
     pub(in crate::agent) exec_worker: Arc<std::sync::OnceLock<lofi_code::ExecWorker>>,
     /// `lofi.subagent` hook, `None` where subagents are unsupported (nested
@@ -149,6 +150,7 @@ impl ToolExecutor {
             memory: None,
             jobs: lofi_code::tools::JobRegistry::with_ids(ids.clone()),
             timers: lofi_code::tools::TimerRegistry::with_ids(ids.clone()),
+            todos: lofi_code::tools::TodoRegistry::with_ids(ids.clone()),
             job_owner: None,
             exec_worker: Arc::new(std::sync::OnceLock::new()),
             subagent: None,
@@ -182,6 +184,7 @@ impl ToolExecutor {
                 session.truncate = self.truncate;
                 session.jobs = self.jobs.clone();
                 session.timers = self.timers.clone();
+                session.todos = self.todos.clone();
                 session.job_owner.clone_from(&self.job_owner);
                 session.models.clone_from(&self.models);
                 Arc::new(session)
@@ -393,6 +396,12 @@ impl ToolExecutor {
     #[must_use]
     pub fn timers(&self) -> lofi_code::tools::TimerRegistry {
         self.timers.clone()
+    }
+
+    /// Session-scoped task checklist shared with the owning agent.
+    #[must_use]
+    pub fn todos(&self) -> lofi_code::tools::TodoRegistry {
+        self.todos.clone()
     }
 
     #[must_use]

@@ -24,8 +24,9 @@
 //!
 //! `kind=question` and `kind=auth` stay unused: lofi has no ask-the-user
 //! tool and no in-process login wait, so neither names a wait that exists
-//! here. `progress` stays unused too, because a turn has no honest fraction
-//! to report, and an invented one misleads more than it informs.
+//! here. `progress` is published as `done/total` while a host-owned task
+//! checklist is active, and omitted when the list is empty or every item is
+//! done or skipped.
 //!
 //! Inside tmux a bare report never arrives: tmux parses the sequence itself
 //! and drops what it does not know, and `allow-passthrough` does not change
@@ -37,6 +38,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
@@ -93,6 +95,7 @@ pub(crate) struct Report<'a> {
     pub(crate) kind: Option<&'a str>,
     pub(crate) title: Option<&'a str>,
     pub(crate) msg: Option<Cow<'a, str>>,
+    pub(crate) progress: Option<(usize, usize)>,
 }
 
 /// The report for the app as it stands. A waiting confirmation outranks the
@@ -100,6 +103,20 @@ pub(crate) struct Report<'a> {
 /// `settled` is the outcome of the last run, which stays on screen at rest
 /// until the next run reports `working`.
 pub(crate) fn report<'a>(app: &'a App, settled: &'a Settled) -> Report<'a> {
+    let todos = app.todos_snapshot();
+    // A finished checklist is history: the terminal drops the progress field
+    // once every item is done or skipped.
+    let progress = (!todos.is_empty() && !lofi_types::checklist_settled(&todos)).then(|| {
+        (
+            todos.iter().filter(|item| item.status.is_done()).count(),
+            todos.len(),
+        )
+    });
+    let active_todo = todos
+        .iter()
+        .find(|item| item.status.is_active())
+        .map(|item| item.title.clone());
+
     // Only a permission ask can hold a turn, and naming the command in the
     // terminal is what tells the user what they are approving.
     if let Some(request) = waiting(app) {
@@ -108,22 +125,29 @@ pub(crate) fn report<'a>(app: &'a App, settled: &'a Settled) -> Report<'a> {
             kind: Some("permission"),
             title: None,
             msg: Some(Cow::Borrowed(request.command.as_str())),
+            progress,
         };
     }
     if app.busy() {
         // A retry keeps the turn running, so the state stays `working`.
         // Naming the attempt explains a stall that the screen shows and a tab
         // does not.
-        return Report {
-            phase: Phase::Working,
-            kind: None,
-            title: None,
-            msg: app.retry.as_ref().map(|retry| {
+        let msg = app
+            .retry
+            .as_ref()
+            .map(|retry| {
                 Cow::Owned(format!(
                     "retrying, attempt {} of {}",
                     retry.attempt, retry.max_attempts
                 ))
-            }),
+            })
+            .or_else(|| active_todo.map(Cow::Owned));
+        return Report {
+            phase: Phase::Working,
+            kind: None,
+            title: None,
+            msg,
+            progress,
         };
     }
     // Background work outranks the outcome of the last run: a job or a
@@ -137,6 +161,7 @@ pub(crate) fn report<'a>(app: &'a App, settled: &'a Settled) -> Report<'a> {
             kind: None,
             title: None,
             msg: Some(Cow::Owned(msg)),
+            progress,
         };
     }
     // A launch that found no usable model keeps its reason in the transcript
@@ -149,6 +174,7 @@ pub(crate) fn report<'a>(app: &'a App, settled: &'a Settled) -> Report<'a> {
                 kind: None,
                 title: None,
                 msg: Some(Cow::Borrowed(hint.as_str())),
+                progress,
             };
         }
     }
@@ -157,6 +183,7 @@ pub(crate) fn report<'a>(app: &'a App, settled: &'a Settled) -> Report<'a> {
         kind: None,
         title: None,
         msg: settled.msg.as_deref().map(Cow::Borrowed),
+        progress,
     }
 }
 
@@ -340,6 +367,7 @@ struct ReportKey {
     kind: Option<String>,
     title: Option<String>,
     msg: Option<String>,
+    progress: Option<(usize, usize)>,
 }
 
 impl ReportKey {
@@ -348,6 +376,7 @@ impl ReportKey {
             && self.kind.as_deref() == report.kind
             && self.title.as_deref() == report.title
             && self.msg.as_deref() == report.msg.as_deref()
+            && self.progress == report.progress
     }
 
     fn from_report(report: &Report<'_>) -> Self {
@@ -356,6 +385,7 @@ impl ReportKey {
             kind: report.kind.map(str::to_owned),
             title: report.title.map(str::to_owned),
             msg: report.msg.as_deref().map(str::to_owned),
+            progress: report.progress,
         }
     }
 }
@@ -476,6 +506,11 @@ fn encode(report: &Report<'_>) -> Option<String> {
     }
     params.push_str(":app=");
     params.push_str(APP_NAME);
+    if let Some((done, total)) = report.progress {
+        if total > 0 {
+            let _ = write!(params, ":progress={done}/{total}");
+        }
+    }
     if let Some(title) = report
         .title
         .and_then(|text| one_line(text, MAX_TITLE_BYTES))
@@ -547,6 +582,7 @@ mod tests {
             kind: (phase == Phase::Blocked).then_some("permission"),
             title: None,
             msg: msg.map(Cow::Borrowed),
+            progress: None,
         })
     }
 
@@ -657,6 +693,7 @@ mod tests {
             kind: Some("permission"),
             title: Some(&title),
             msg: Some(Cow::Borrowed(&msg)),
+            progress: Some((3, 7)),
         };
         assert_eq!(
             encode(&report).map(|sequence| sequence.len() <= MAX_REPORT_BYTES),
@@ -705,6 +742,7 @@ mod tests {
             kind: Some("permission"),
             title: None,
             msg: Some(Cow::Borrowed("touch one")),
+            progress: None,
         };
         let second = Report {
             msg: Some(Cow::Borrowed("touch two")),
@@ -839,6 +877,7 @@ mod tests {
             kind: None,
             title: None,
             msg: None,
+            progress: None,
         };
         let child = Child {
             id: "job/7".into(),
@@ -853,6 +892,27 @@ mod tests {
         assert!(
             status.sequences(&report, &[]).is_empty(),
             "an unchanged pair must not repeat"
+        );
+    }
+
+    #[test]
+    fn progress_is_encoded_when_checklist_is_present() {
+        let report = Report {
+            phase: Phase::Working,
+            kind: None,
+            title: None,
+            msg: Some(Cow::Borrowed("Run tests")),
+            progress: Some((1, 3)),
+        };
+        assert_eq!(
+            encode(&report).as_deref(),
+            Some(
+                format!(
+                    "\x1b]7501;state=working:app=lofi:progress=1/3:msg={}\x1b\\",
+                    base64("Run tests")
+                )
+                .as_str()
+            )
         );
     }
 }
