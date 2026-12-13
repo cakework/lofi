@@ -352,6 +352,7 @@ fn repeated_thinking_notifies_and_recovers_once_for_all_api_types() {
             event_types(&fixture.events()).contains(&"round_discarded"),
             "{api}"
         );
+        fixture.wait_for_transcript("loop recovery answer marker");
         let transcript = transcript_text(&fixture.events());
         assert!(
             transcript.contains("A potential loop was detected"),
@@ -459,6 +460,7 @@ fn repeated_tool_results_notify_and_recover_once_for_all_api_types() {
                 .contains("repeated tool-result cycle detected"),
             "{api}"
         );
+        fixture.wait_for_transcript("tool loop recovery answer marker");
         let transcript = transcript_text(&fixture.events());
         assert!(
             transcript.contains("A potential loop was detected"),

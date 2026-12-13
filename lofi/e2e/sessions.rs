@@ -4,13 +4,15 @@ use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 use serde_json::json;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+use crate::support::chunked_text_response;
 use crate::support::{
     anthropic_text_response, anthropic_text_response_with_usage, anthropic_truncated_text_response,
-    anthropic_usage_response, chunked_text_response, delayed_text_response, event_types,
-    google_text_response, google_thinking_usage_response, job_events,
-    parallel_responses_tool_response, parallel_tool_response, process_is_alive, responses_response,
-    spawned_pid, stop_text_response, text_response, text_response_with_usage, thinking_response,
-    tool_response, tool_response_with_usage, transcript_text, truncated_responses_response,
+    anthropic_usage_response, delayed_text_response, event_types, google_text_response,
+    google_thinking_usage_response, job_events, parallel_responses_tool_response,
+    parallel_tool_response, process_is_alive, responses_response, spawned_pid, stop_text_response,
+    text_response, text_response_with_usage, thinking_response, tool_response,
+    tool_response_with_usage, transcript_text, truncated_responses_response,
     truncated_text_response, truncated_tool_response, wait_for_pid_file, wait_for_process_exit,
     Fixture, MockResponse, MockServer, ProcessGuard, WAIT,
 };
@@ -19,6 +21,7 @@ use crate::support::{
 /// the picker's cleanup work competes for CPU, so the release waits get a
 /// longer ceiling than screen waits. The pass path still returns as soon as
 /// the memory drops.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MEMORY_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 #[test]

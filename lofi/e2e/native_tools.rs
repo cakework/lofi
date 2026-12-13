@@ -706,7 +706,7 @@ fn tty_job_key_presses_deliver_xterm_byte_sequences() {
         tool_response(
             "key-bytes-call",
             r#"
-const s = await lofi.jobSpawn({ cmd: "stty -icanon -echo; echo READY; od -An -tx1 -N 5; echo", tty: true, notify: false });
+const s = await lofi.jobSpawn({ cmd: "stty -icanon -echo; echo READY; od -An -tx1 -N 5 | tr -s ' '; echo", tty: true, notify: false });
 await lofi.bash({ cmd: "sleep 0.2", steer: false });
 await lofi.jobKeyPress({ id: s.id, key: "Backspace" });
 await lofi.jobKeyPress({ id: s.id, key: "Left" });

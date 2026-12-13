@@ -17,6 +17,9 @@ use serde_json::{json, Value};
 
 pub const WAIT: Duration = Duration::from_secs(15);
 
+/// How long a transcript must hold its size before the tests parse it.
+const SETTLE: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Debug)]
 pub struct MockRequest {
     pub path: String,
@@ -168,6 +171,11 @@ impl MockServer {
                             if thread_stop.load(Ordering::Relaxed) {
                                 break;
                             }
+                            // The listener is non-blocking for this poll loop,
+                            // and the BSDs inherit that flag on the accepted
+                            // socket. Without clearing it, `read_request` sees
+                            // WouldBlock and records a truncated request.
+                            stream.set_nonblocking(false).unwrap();
                             let request = read_request(&mut stream);
                             let validated = thread_validator
                                 .lock()
@@ -833,6 +841,7 @@ data: [DONE]
     ))
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn chunked_text_response(chunk: &str, count: usize, suffix: &str) -> MockResponse {
     use std::fmt::Write as _;
 
@@ -1038,6 +1047,18 @@ pub fn eof_cut_responses_response(text: &str) -> MockResponse {
     ))
 }
 
+/// A temp root with its physical path. A macOS temp dir lives under `/var`,
+/// which symlinks to `/private/var`, so the raw path the test names and the
+/// path the binary resolves would differ.
+fn temp_root() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp
+        .path()
+        .canonicalize()
+        .unwrap_or_else(|_| temp.path().to_path_buf());
+    (temp, root)
+}
+
 pub struct Fixture {
     _root: tempfile::TempDir,
     pub workspace: PathBuf,
@@ -1063,16 +1084,16 @@ impl Fixture {
     }
 
     pub fn with_policy(server: &MockServer, policy_text: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let workspace = root.path().join("workspace");
-        let state = root.path().join("state");
+        let (temp, root) = temp_root();
+        let workspace = root.join("workspace");
+        let state = root.join("state");
         std::fs::create_dir_all(&workspace).unwrap();
-        let config = root.path().join("config.toml");
-        let policy = root.path().join("policy.toml");
+        let config = root.join("config.toml");
+        let policy = root.join("policy.toml");
         std::fs::write(&config, config_text(&server.url())).unwrap();
         std::fs::write(&policy, policy_text).unwrap();
         Self {
-            _root: root,
+            _root: temp,
             workspace,
             config,
             policy,
@@ -1081,12 +1102,12 @@ impl Fixture {
     }
 
     pub fn without_models() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let workspace = root.path().join("workspace");
-        let state = root.path().join("state");
+        let (temp, root) = temp_root();
+        let workspace = root.join("workspace");
+        let state = root.join("state");
         std::fs::create_dir_all(&workspace).unwrap();
-        let config = root.path().join("config.toml");
-        let policy = root.path().join("policy.toml");
+        let config = root.join("config.toml");
+        let policy = root.join("policy.toml");
         std::fs::write(
             &config,
             "[providers]
@@ -1095,7 +1116,7 @@ impl Fixture {
         .unwrap();
         std::fs::write(&policy, "").unwrap();
         Self {
-            _root: root,
+            _root: temp,
             workspace,
             config,
             policy,
@@ -1153,6 +1174,7 @@ impl Fixture {
     }
 
     pub fn events(&self) -> Vec<Value> {
+        self.wait_for_transcript_settle();
         let path = self
             .session_files()
             .into_iter()
@@ -1163,6 +1185,40 @@ impl Fixture {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// The app appends records as it streams, so a read that follows the last
+    /// rendered answer can miss the record that answer left. Wait for the
+    /// newest transcript to stop growing before parsing it.
+    fn wait_for_transcript_settle(&self) {
+        let start = Instant::now();
+        let mut last = None;
+        while start.elapsed() < SETTLE {
+            let size = self
+                .session_files()
+                .iter()
+                .filter_map(|path| std::fs::metadata(path).ok())
+                .map(|meta| meta.len())
+                .max();
+            if size.is_some() && size == last {
+                return;
+            }
+            last = size;
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Wait until the transcript holds the text, then let the caller assert on
+    /// the parsed records.
+    pub fn wait_for_transcript(&self, needle: &str) {
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            if transcript_text(&self.events()).contains(needle) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {needle:?} in the transcript");
     }
 
     pub fn wait_for_event_count(&self, kind: &str, count: usize) {
