@@ -148,24 +148,39 @@ fn walk(start: &Path, allowed: impl Fn(&Path) -> bool, tiers: Tiers) -> Option<P
 fn vcs_marker(dir: &Path) -> Option<&'static str> {
     // .git is a directory in a clone and a file in a linked worktree, so a
     // marker is detected by existence, not by kind.
+    let names = entry_names(dir);
     VCS_MARKERS
         .iter()
         .copied()
-        .find(|marker| dir.join(marker).exists())
+        .find(|marker| names.iter().any(|name| name == marker))
 }
 
 fn manifest_marker(dir: &Path) -> Option<&'static str> {
+    let names = entry_names(dir);
     if let Some(marker) = MANIFEST_MARKERS
         .iter()
         .copied()
-        .find(|marker| dir.join(marker).exists())
+        .find(|marker| names.iter().any(|name| name == marker))
     {
         return Some(marker);
     }
     MANIFEST_SUFFIXES
         .iter()
         .copied()
-        .find(|suffix| holds_entry_ending_with(dir, suffix))
+        .find(|suffix| holds_entry_ending_with(&names, suffix))
+}
+
+/// The entries of a directory by exact name. On a case-insensitive filesystem
+/// `join("WORKSPACE").exists()` is also true for a `workspace` directory, which
+/// would turn any directory holding one into a Bazel root.
+fn entry_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -173,14 +188,8 @@ mod tests;
 
 /// A named manifest needs a stem in front of its suffix: cabal-install creates
 /// `~/.cabal`, and a bare dot-directory is not a project.
-fn holds_entry_ending_with(dir: &Path, suffix: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.len() > suffix.len() && name.ends_with(suffix))
-    })
+fn holds_entry_ending_with(names: &[String], suffix: &str) -> bool {
+    names
+        .iter()
+        .any(|name| name.len() > suffix.len() && name.ends_with(suffix))
 }

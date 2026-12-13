@@ -61,6 +61,16 @@ fn a_bare_dot_entry_is_not_a_manifest() {
 }
 
 #[test]
+fn a_differently_cased_directory_is_not_a_marker() {
+    // A case-insensitive filesystem resolves `WORKSPACE` to a `workspace`
+    // directory, so existence alone would make its parent a Bazel root.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("plain");
+    dirs(&[&dir, &dir.join("workspace")]);
+    assert!(under(&dir, tmp.path()).is_none());
+}
+
+#[test]
 fn a_checkout_marker_names_the_root() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
