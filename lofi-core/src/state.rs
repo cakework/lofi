@@ -560,8 +560,6 @@ impl SessionTempDir {
     /// Create the directory and take its lease, once. Every writer into the
     /// directory calls this first.
     pub(crate) fn ensure(&self) -> std::io::Result<()> {
-        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-
         let mut lease = self
             .lease
             .lock()
@@ -569,15 +567,29 @@ impl SessionTempDir {
         if lease.is_some() {
             return Ok(());
         }
+        // Staging needs its group directory to still exist, but a sweep in
+        // another thread collects that directory as soon as it looks empty,
+        // which is exactly the window between creating it and staging inside
+        // it. Recreating the group and trying again closes that window.
+        let file = match self.stage_lease() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.stage_lease()?,
+            staged => staged?,
+        };
+        *lease = Some(file);
+        Ok(())
+    }
+
+    /// Stage the directory with its lease inside, then rename it into place: a
+    /// sweeper must never see it without a lease and collect it.
+    fn stage_lease(&self) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+
         if let Some(group) = &self.group {
             if let Some(root) = group.parent() {
                 ensure_private_dir(root)?;
             }
             ensure_private_dir(group)?;
         }
-        // Stage the directory with its lease inside, then rename it into
-        // place: a sweeper in another process must never see it without a
-        // lease and collect it.
         let staging = self
             .path
             .with_file_name(format!(".creating-{}", uuid::Uuid::new_v4().simple()));
@@ -603,8 +615,7 @@ impl SessionTempDir {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(error);
         }
-        *lease = Some(file);
-        Ok(())
+        Ok(file)
     }
 
     #[cfg(test)]
