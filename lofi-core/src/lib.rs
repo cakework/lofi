@@ -17,6 +17,8 @@ pub(crate) mod retry;
 pub mod session;
 mod shell;
 pub mod state;
+#[cfg(test)]
+mod test_env;
 
 pub(crate) use agent::{exec_input_code_and_label, SubagentSupport};
 pub use agent::{

@@ -104,10 +104,27 @@ fn an_oversized_exec_envelope_keeps_its_status() {
     assert_eq!(value["status"], "failed");
 }
 
-fn state_env() -> tempfile::TempDir {
-    let state_home = tempfile::tempdir().unwrap();
-    std::env::set_var("LOFI_STATE_HOME", state_home.path());
-    state_home
+/// Points `LOFI_STATE_HOME` at a temp dir and restores the old value on
+/// drop, so later tests never see a path to a deleted directory.
+struct StateEnv {
+    prev: Option<std::ffi::OsString>,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for StateEnv {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var("LOFI_STATE_HOME", v),
+            None => std::env::remove_var("LOFI_STATE_HOME"),
+        }
+    }
+}
+
+fn state_env() -> StateEnv {
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("LOFI_STATE_HOME");
+    std::env::set_var("LOFI_STATE_HOME", dir.path());
+    StateEnv { prev, _dir: dir }
 }
 
 #[tokio::test]

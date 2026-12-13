@@ -637,6 +637,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::test_env::capture_env;
     use lofi_types::Api;
     use std::time::Duration;
 
@@ -653,46 +654,20 @@ mod tests {
         ENV_MUTEX.lock().unwrap()
     }
 
-    fn capture_env(key: &'static str) -> EnvRestore {
-        EnvRestore {
-            key,
-            prev: std::env::var(key).ok(),
-        }
-    }
-
-    struct EnvRestore {
-        key: &'static str,
-        prev: Option<String>,
-    }
-
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match &self.prev {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
     #[test]
     fn a_removed_policy_mode_names_the_file_and_the_key() {
-        let dir = std::env::temp_dir().join("lofi-policy-removed-mode-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("policy.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
         std::fs::write(&path, "mode = \"workspace_write\"\n").unwrap();
         let text = load_policy_or_default(&path).unwrap_err().to_string();
         assert!(text.contains(&path.display().to_string()), "{text}");
         assert!(text.contains("`mode` was removed"), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_steer_rule_without_a_hint_fails_to_load() {
-        let dir = std::env::temp_dir().join("lofi-policy-steer-hint-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("policy.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
         std::fs::write(
             &path,
             "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"  \"\n",
@@ -700,15 +675,12 @@ mod tests {
         .unwrap();
         let text = load_policy_or_default(&path).unwrap_err().to_string();
         assert!(text.contains("needs a `hint`"), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_steer_hint_that_repeats_the_opt_out_fails_to_load() {
-        let dir = std::env::temp_dir().join("lofi-policy-steer-optout-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("policy.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
         std::fs::write(
             &path,
             "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj. Set steer: false to run this command.\"\n",
@@ -716,15 +688,12 @@ mod tests {
         .unwrap();
         let text = load_policy_or_default(&path).unwrap_err().to_string();
         assert!(text.contains("repeats the opt-out line"), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_steer_rule_loads_and_names_its_hint() {
-        let dir = std::env::temp_dir().join("lofi-policy-steer-load-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("policy.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
         std::fs::write(
             &path,
             "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj instead.\"\n",
@@ -733,7 +702,6 @@ mod tests {
         let config = load_policy_or_default(&path).unwrap();
         assert_eq!(config.steer.len(), 1);
         assert_eq!(config.steer[0].hint, "Use jj instead.");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -752,6 +720,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_var_dollar() {
+        let _restore = capture_env("LOFI_TEST_RESOLVE_BARE");
         std::env::set_var("LOFI_TEST_RESOLVE_BARE", "abc123");
         assert_eq!(
             resolve_value("$LOFI_TEST_RESOLVE_BARE", Duration::from_secs(30))
@@ -763,6 +732,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_var_braces() {
+        let _restore = capture_env("LOFI_TEST_RESOLVE_BRACED");
         std::env::set_var("LOFI_TEST_RESOLVE_BRACED", "brval");
         assert_eq!(
             resolve_value("${LOFI_TEST_RESOLVE_BRACED}", Duration::from_secs(30))
@@ -945,10 +915,8 @@ x-org = "$LOFI_TEST_STRICT_MISSING"
         std::env::set_var("LOFI__PROVIDERS__P__NO_AUTH", "true");
         // A value that is not TOML is taken as a plain string.
         std::env::set_var("LOFI__DEFAULT_MODEL", "p/plain-model");
-        let dir = std::env::temp_dir().join("lofi-config-env-override-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
             r#"[providers.p]
@@ -963,7 +931,6 @@ base_url = "https://example.invalid"
         assert_eq!(p.base_url.as_deref(), Some("https://override.invalid"));
         assert!(p.no_auth);
         assert_eq!(cfg.default_model.as_deref(), Some("p/plain-model"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
@@ -977,13 +944,11 @@ base_url = "https://example.invalid"
         std::env::set_var("LOFI__AUTO_MODE__ENABLE", "true");
         std::env::set_var("LOFI__AUTO_MODE__APPROVAL_TIMEOUT_MS", "90000");
         std::env::set_var("LOFI__RETRY__MAX_RETRIES", "7");
-        let dir = std::env::temp_dir().join("lofi-policy-env-override-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         std::fs::write(&path, "").unwrap();
         std::fs::write(
-            dir.join("policy.toml"),
+            dir.path().join("policy.toml"),
             "[auto_mode]\nenable = false\nmodel = 'a/b'\nprovider = 'a'\n",
         )
         .unwrap();
@@ -995,7 +960,6 @@ base_url = "https://example.invalid"
         // A var aimed at config.toml is an ignored unknown key in the
         // policy document and still applies to the config document.
         assert_eq!(cfg.retry.max_retries, 7);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1004,10 +968,8 @@ base_url = "https://example.invalid"
         let _g = env_lock();
         let _t = capture_env("LOFI__CREDENTIAL__TIMEOUT_MS");
         std::env::set_var("LOFI__CREDENTIAL__TIMEOUT_MS", "200");
-        let dir = std::env::temp_dir().join("lofi-config-timeout-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
             "[providers.p]\napi_type = \"openai-completions\"\napi_key = \"!sleep 5\"\nbase_url = \"https://example.invalid\"\n",
@@ -1016,7 +978,6 @@ base_url = "https://example.invalid"
         let err = load_config(&path).await.unwrap_err().to_string();
         assert!(err.contains("providers.p.api_key"), "{err}");
         assert!(err.contains("timed out"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1074,10 +1035,8 @@ base_url = "https://model.example.invalid"
         let _o = capture_env("OPENAI_API_KEY");
         let _a = capture_env("ANTHROPIC_API_KEY");
         let _gk = capture_env("GEMINI_API_KEY");
-        let dir = std::env::temp_dir().join("lofi-config-default-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let missing = dir.join("config.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("config.toml");
 
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("ANTHROPIC_API_KEY");
