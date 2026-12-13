@@ -4,9 +4,9 @@ Lofi uses a seven-crate Rust workspace with a strict one-way dependency graph. D
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push to `main`, on every pull request, and on demand. It runs the same gate on `ubuntu-latest` and `macos-latest`. First, `just check` runs `cargo fmt --all --check`, Clippy with warnings denied, and all workspace tests. Next, `just release` builds the release binary, installs it under `target/install-smoke`, and runs `--version` on the installed binary. Any failure blocks the gate.
+`.github/workflows/ci.yml` runs on every push to `main`, on every pull request, and on demand. It runs the same check on `ubuntu-latest` and `macos-latest`. First, `just check` runs `cargo fmt --all --check`, Clippy with warnings denied, and all workspace tests. Next, `just release` builds the release binary, installs it under `target/install-smoke`, and runs `--version` on the installed binary. Any failure blocks the check.
 
-The workflow installs the latest stable Rust toolchain rather than a pinned version. As a result, a new Rust release can fail the gate without a code change. When that happens, fix the new lint instead of pinning the toolchain. Because the offline recipes need cached crates, the workflow runs `just fetch` once before the gate. To reproduce the gate locally, run:
+The workflow installs the latest stable Rust toolchain rather than a pinned version. As a result, a new Rust release can fail the check without a code change. When that happens, fix the new lint instead of pinning the toolchain. Because the offline recipes need cached crates, the workflow runs `just fetch` once before the check. To reproduce the check locally, run:
 
 ```sh
 just fetch
@@ -16,7 +16,7 @@ just release
 
 The `just ci` recipe runs `just check` and `just release` in order. These recipes need `just`, a C compiler for the QuickJS bindings, and a stable Rust toolchain with Clippy and rustfmt. Running `nix develop` provides all three on Linux and macOS, while the GitHub workflow installs them directly without Nix.
 
-GitHub branch protection rules for this repository live outside this workflow. The `main` branch must require the `gate (ubuntu-latest)` and `gate (macos-latest)` jobs and must refuse direct pushes. Because those names come from the workflow matrix, renaming an OS label there renames a required job. Until those branch rules exist, a failing pull request reports an error without blocking a merge.
+GitHub branch protection rules for this repository live outside this workflow. The `main` branch must require the `check (ubuntu-latest)` and `check (macos-latest)` jobs and must refuse direct pushes. Because those names come from the workflow matrix, renaming an OS label there renames a required job. Until those branch rules exist, a failing pull request reports an error without blocking a merge.
 
 ## Workspace architecture
 

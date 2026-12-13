@@ -1,7 +1,7 @@
 default:
     @just --list
 
-# Everything the CI gate runs, in order.
+# Everything the CI check runs, in order.
 ci: check release
 
 check: fmt lint test
