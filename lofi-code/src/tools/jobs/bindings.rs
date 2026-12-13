@@ -186,7 +186,13 @@ impl BuiltinTools {
                     if nix::libc::setsid() == -1 {
                         return Err(std::io::Error::last_os_error());
                     }
-                    if nix::libc::ioctl(0, nix::libc::TIOCSCTTY as _, 0) == -1 {
+                    // `TIOCSCTTY` is a `c_uint` on macOS and a `c_ulong` on Linux;
+                    // `ioctl` takes a `c_ulong` request on both.
+                    #[cfg(target_os = "macos")]
+                    let request = nix::libc::c_ulong::from(nix::libc::TIOCSCTTY);
+                    #[cfg(not(target_os = "macos"))]
+                    let request = nix::libc::TIOCSCTTY;
+                    if nix::libc::ioctl(0, request, 0) == -1 {
                         return Err(std::io::Error::last_os_error());
                     }
                     Ok(())

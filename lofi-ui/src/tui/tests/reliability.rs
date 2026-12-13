@@ -151,7 +151,13 @@ async fn agent_task_panic_is_visible_in_tui_e2e() {
         let fd = controlling.as_raw_fd();
         command.pre_exec(move || {
             nix::unistd::setsid().map_err(std::io::Error::from)?;
-            if nix::libc::ioctl(fd, nix::libc::TIOCSCTTY, 0) < 0 {
+            // `TIOCSCTTY` is a `c_uint` on macOS and a `c_ulong` on Linux;
+            // `ioctl` takes a `c_ulong` request on both.
+            #[cfg(target_os = "macos")]
+            let request = nix::libc::c_ulong::from(nix::libc::TIOCSCTTY);
+            #[cfg(not(target_os = "macos"))]
+            let request = nix::libc::TIOCSCTTY;
+            if nix::libc::ioctl(fd, request, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
