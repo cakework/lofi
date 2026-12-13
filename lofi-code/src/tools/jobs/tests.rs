@@ -300,7 +300,7 @@ fn reset_ends_the_old_scope_and_rejects_its_late_notices() {
     registry.reset();
 
     assert!(registry.live_ids().is_empty());
-    assert!(registry.take_notices().is_empty());
+    assert_eq!(registry.take_notices().len(), 0);
     assert_eq!(handle.data.lock().unwrap().state, State::Cancelled);
     assert_eq!(handle.data.lock().unwrap().signal, Some(nix::libc::SIGKILL));
     assert!(handle.cancel.load(Ordering::Relaxed));
@@ -313,7 +313,7 @@ fn reset_ends_the_old_scope_and_rejects_its_late_notices() {
         text: "stale".into(),
     };
     push_notice(&weak, old_generation, stale);
-    assert!(registry.take_notices().is_empty());
+    assert_eq!(registry.take_notices().len(), 0);
     let current_generation = registry.inner.generation.load(Ordering::SeqCst);
     // The new generation holds its own job under that id; a notice is only
     // kept for a job the registry still lists.

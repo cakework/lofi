@@ -266,7 +266,7 @@ fn display_event_collection_keeps_newest_content() {
 
     assert_eq!(displayed.len(), 12);
     assert!(message_text(displayed.last().unwrap()).starts_with("11:"));
-    assert!(message_text(displayed.first().unwrap()).is_empty());
+    assert_eq!(message_text(displayed.first().unwrap()).len(), 0);
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn compaction_preserves_images_after_text_budget_is_exhausted() {
     else {
         panic!("expected tool result");
     };
-    assert!(content.is_empty());
+    assert_eq!(content.len(), 0);
     assert_eq!(images, std::slice::from_ref(&image));
 }
 
@@ -1280,7 +1280,7 @@ fn tree_index_rejects_a_missing_leaf_and_follows_the_root() {
     let path = cursor.path().to_path_buf();
 
     let indexed = cursor.tree_index().unwrap();
-    assert!(indexed.index.active_path(None).unwrap().is_empty());
+    assert_eq!(indexed.index.active_path(None).unwrap().len(), 0);
     assert_eq!(indexed.leaf_pos, Some(0));
 
     let detached = SessionCursor::new(path, Some("missing".to_string()));

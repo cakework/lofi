@@ -1212,12 +1212,11 @@ fn parse_recall_args(json: &serde_json::Value) -> lofi_types::recall::RecallRequ
     let expand: Vec<usize> = obj
         .get("expand")
         .and_then(|v| v.as_array())
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .filter_map(|x| x.as_u64().map(|n| n as usize))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let scope = match obj.get("scope").and_then(serde_json::Value::as_str) {
         Some("all") => RecallScope::All,
         Some("lineage") => RecallScope::Lineage,

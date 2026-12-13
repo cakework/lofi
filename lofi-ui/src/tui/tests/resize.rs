@@ -547,19 +547,17 @@ fn resize_keeps_nav_cursor_on_exec_header_across_wrap() {
         let intra = abs - a.turn_start_line(k);
         let last = k + 1 == n;
         let text_of = |v: &Vec<view::RenderLine>| {
-            v.get(intra)
-                .map(|rl| {
-                    let chars: Vec<char> = rl
-                        .line
-                        .spans
-                        .iter()
-                        .flat_map(|s| s.content.chars())
-                        .collect();
-                    let s = rl.content.0.min(chars.len());
-                    let e = rl.content.1.min(chars.len());
-                    chars[s..e].iter().collect::<String>()
-                })
-                .unwrap_or_default()
+            v.get(intra).map_or_default(|rl| {
+                let chars: Vec<char> = rl
+                    .line
+                    .spans
+                    .iter()
+                    .flat_map(|s| s.content.chars())
+                    .collect();
+                let s = rl.content.0.min(chars.len());
+                let e = rl.content.1.min(chars.len());
+                chars[s..e].iter().collect::<String>()
+            })
         };
         if last {
             let cx = view::component::Cx {
@@ -571,11 +569,7 @@ fn resize_keeps_nav_cursor_on_exec_header_across_wrap() {
             let v = view::blocks::render_turn_lines(&cx, &a.transcript.turns[k]);
             text_of(&v)
         } else {
-            a.layout
-                .frozen_render
-                .get(k)
-                .map(text_of)
-                .unwrap_or_default()
+            a.layout.frozen_render.get(k).map_or_default(text_of)
         }
     };
 

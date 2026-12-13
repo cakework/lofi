@@ -832,9 +832,10 @@ mod tests {
             "index": 1,
             "extra_content": {"google": {"thought_signature": "opaque"}}
         }]}}]});
-        assert!(map_openai_chat_event(&signature, &mut state)
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            map_openai_chat_event(&signature, &mut state).unwrap().len(),
+            0
+        );
 
         let start = json!({"choices":[{"delta":{"tool_calls":[{
             "index": 1,
@@ -888,9 +889,7 @@ mod tests {
                 "index": 1,
                 "extra_content": {"google": {"thought_signature": big}}
             }]}}]});
-            assert!(map_openai_chat_event(&chunk, &mut state)
-                .unwrap()
-                .is_empty());
+            assert_eq!(map_openai_chat_event(&chunk, &mut state).unwrap().len(), 0);
         }
         assert_eq!(state.pending_signature_bytes, "google".len() + big.len());
         assert!(state.pending_signature_by_index.contains_key(&1));
@@ -936,9 +935,7 @@ mod tests {
                 "index": index,
                 "extra_content": {"google": {"thought_signature": "first"}}
             }]}}]});
-            assert!(map_openai_chat_event(&chunk, &mut state)
-                .unwrap()
-                .is_empty());
+            assert_eq!(map_openai_chat_event(&chunk, &mut state).unwrap().len(), 0);
         }
         assert_eq!(
             state.pending_signature_by_index.len(),
@@ -950,9 +947,10 @@ mod tests {
             "index": 0,
             "extra_content": {"google": {"thought_signature": "latest"}}
         }]}}]});
-        assert!(map_openai_chat_event(&replace, &mut state)
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            map_openai_chat_event(&replace, &mut state).unwrap().len(),
+            0
+        );
         assert_eq!(
             state
                 .pending_signature_by_index
@@ -1175,7 +1173,7 @@ mod tests {
         let mut state = ChatMapperState::default();
         let chunk = json!({"choices":[{"delta":{"reasoning_content":""}}]});
         let out = map_openai_chat_event(&chunk, &mut state).unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out.len(), 0);
         assert!(state.reasoning_field.is_none());
     }
 

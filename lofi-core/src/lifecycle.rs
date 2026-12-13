@@ -422,8 +422,7 @@ impl AgentLifecycle {
                     self.workspace_root
                         .as_deref()
                         .and_then(|root| crate::state::WorkspaceMemory::open(root).ok())
-                        .map(|memory| memory.path().to_path_buf())
-                        .unwrap_or_default(),
+                        .map_or_default(|memory| memory.path().to_path_buf()),
                 )
                 .with_todos(todos),
             )],
@@ -1265,7 +1264,7 @@ mod tests {
         let lineage =
             crate::session::replay::job_lifecycle_ids_at(&cursor, &snapshot.index).unwrap();
         assert_eq!(lineage.started, vec![42]);
-        assert!(lineage.outstanding.is_empty());
+        assert_eq!(lineage.outstanding.len(), 0);
     }
 
     #[test]
@@ -1303,7 +1302,7 @@ mod tests {
             lineage.started.is_empty(),
             "the marker stays off the selected lineage"
         );
-        assert!(lineage.outstanding.is_empty());
+        assert_eq!(lineage.outstanding.len(), 0);
         assert_eq!(cursor.leaf_id(), root, "the release does not move the head");
         assert_eq!(
             cursor.finished_job_ids_anywhere(&[42]).unwrap(),
@@ -1329,10 +1328,11 @@ mod tests {
         // The lineage-only view still names the job: its release sits on a side
         // branch. The finished-anywhere filter is what answers the caller.
         assert_eq!(lineage.outstanding.len(), 1);
-        assert!(
+        assert_eq!(
             crate::session::replay::outstanding_jobs_at(&reopened, &snapshot.index)
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 
@@ -1349,7 +1349,7 @@ mod tests {
         let reconciliation = lifecycle
             .reconcile_jobs_after_lineage_switch(&cursor, &snapshot.index, &jobs)
             .unwrap();
-        assert!(reconciliation.killed.is_empty());
+        assert_eq!(reconciliation.killed.len(), 0);
         assert_eq!(
             reconciliation.stale,
             vec![OutstandingJob {
@@ -1365,8 +1365,8 @@ mod tests {
         let reconciliation = lifecycle
             .reconcile_jobs_after_lineage_switch(&cursor, &snapshot.index, &jobs)
             .unwrap();
-        assert!(reconciliation.killed.is_empty());
-        assert!(reconciliation.stale.is_empty());
+        assert_eq!(reconciliation.killed.len(), 0);
+        assert_eq!(reconciliation.stale.len(), 0);
     }
 
     #[test]
@@ -1392,7 +1392,7 @@ mod tests {
         let reconciliation = lifecycle
             .reconcile_jobs_after_lineage_switch(&cursor, &snapshot.index, &jobs)
             .unwrap();
-        assert!(reconciliation.killed.is_empty());
+        assert_eq!(reconciliation.killed.len(), 0);
         assert!(
             reconciliation.stale.is_empty(),
             "a job with a JobFinished marker elsewhere must not be stale: {:?}",
@@ -1590,10 +1590,10 @@ mod tests {
             .compact(Some(&cursor), "instructions v1")
             .unwrap()
             .expect("compact produced a result");
-        assert!(!compaction.summary.is_empty());
+        assert_ne!(compaction.summary.len(), 0);
 
         let live = lifecycle.shared_history().lock().unwrap().clone();
-        assert!(!live.is_empty());
+        assert_ne!(live.len(), 0);
         assert_eq!(live[0].role, Role::System);
         assert_eq!(live[1].role, Role::User);
 

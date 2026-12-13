@@ -31,8 +31,7 @@ impl SessionFile {
         self.path
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     }
 
     #[must_use]
@@ -106,8 +105,7 @@ impl SessionEntry {
             .path
             .file_stem()
             .and_then(|s| s.to_str())
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     }
 
     /// # Errors

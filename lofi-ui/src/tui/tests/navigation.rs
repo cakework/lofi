@@ -146,7 +146,7 @@ fn ctrl_k_at_end_of_buffer_does_nothing() {
     a.move_line_end();
     a.kill_line_end(false);
     assert_eq!(a.prompt.text, "hello");
-    assert!(a.prompt.kill_ring.is_empty());
+    assert_eq!(a.prompt.kill_ring, "");
 }
 
 #[test]
@@ -911,8 +911,7 @@ fn tail_result_expansion_focuses_its_last_row() {
             .viewport
             .log_vis
             .get(rel)
-            .map(|v| v.rendered.clone())
-            .unwrap_or_default();
+            .map_or_default(|v| v.rendered.clone());
         if text.contains("Succeed") {
             break;
         }

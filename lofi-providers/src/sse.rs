@@ -507,8 +507,7 @@ mod tests {
             .map_err(|e| Error::Provider(format!("malformed SSE data: {e}")))?;
         Ok(v.get("text")
             .and_then(serde_json::Value::as_str)
-            .map(|s| vec![StreamingEvent::TextDelta(s.to_string())])
-            .unwrap_or_default())
+            .map_or_default(|s| vec![StreamingEvent::TextDelta(s.to_string())]))
     }
 
     async fn run_decoder(chunks: Vec<&'static [u8]>) -> Vec<Result<StreamingEvent>> {

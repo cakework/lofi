@@ -357,7 +357,7 @@ impl BuiltinTools {
     // shape), though the body is synchronous; the sandbox binding awaits it.
     /// # Errors
     /// Returns [`Error::Tool`] when `id` is missing or invalid.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_status(&self, args: Value) -> Result<Value> {
         let id = parse_id(&args)?;
         let Some(handle) = self.session.jobs.get(id) else {
@@ -378,7 +378,7 @@ impl BuiltinTools {
     /// # Errors
     /// Infallible in practice; the `Result` shape is for binding uniformity
     /// and the payload is always `{ ok: true, jobs: [...] }`.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_list(&self, _args: Value) -> Result<Value> {
         let entries: Vec<Value> = self
             .session
@@ -449,7 +449,7 @@ impl BuiltinTools {
     ///
     /// # Errors
     /// Returns [`Error::Tool`] when `id` is missing or invalid.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_screen(&self, args: Value) -> Result<Value> {
         let id = parse_id(&args)?;
         let Some(handle) = self.session.jobs.get(id) else {
@@ -489,7 +489,7 @@ impl BuiltinTools {
     /// job cancelled. Safe to call on an already-terminal job (no-op).
     /// # Errors
     /// Returns [`Error::Tool`] when `id` is missing or invalid.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_kill(&self, args: Value) -> Result<Value> {
         let id = parse_id(&args)?;
         let Some(handle) = self.session.jobs.get(id) else {
@@ -519,7 +519,7 @@ impl BuiltinTools {
     /// `intervalMs` is clamped to a 5s floor and defaults to 30s.
     /// # Errors
     /// Returns [`Error::Tool`] when `id` is missing or invalid.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_notify(&self, args: Value) -> Result<Value> {
         let id = parse_id(&args)?;
         let Some(handle) = self.session.jobs.get(id) else {
@@ -564,7 +564,7 @@ impl BuiltinTools {
     /// # Errors
     /// Returns [`Error::Tool`] when `id`/`text` is missing, the job is not a
     /// tty job, or the PTY input buffer is full.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_type(&self, args: Value) -> Result<Value> {
         let id = parse_id(&args)?;
         let Some(handle) = self.session.jobs.get(id) else {
@@ -583,7 +583,7 @@ impl BuiltinTools {
     /// # Errors
     /// Returns [`Error::Tool`] when `id`/`key` is missing or the key is not
     /// recognised.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn job_key_press(&self, args: Value) -> Result<Value> {
         let id = parse_id(&args)?;
         let Some(handle) = self.session.jobs.get(id) else {

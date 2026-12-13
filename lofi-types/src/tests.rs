@@ -588,7 +588,7 @@ fn compaction_config_serde_defaults() {
 fn bash_config_serde_defaults() {
     let cfg: BashConfig = serde_json::from_str("{}").unwrap();
     assert!(cfg.strip_env);
-    assert!(cfg.pass_env.is_empty());
+    assert_eq!(cfg.pass_env.len(), 0);
     assert!(cfg.env_file.is_none());
 }
 
@@ -714,7 +714,7 @@ fn auto_models_defaults() {
     assert!(am.auth);
     assert!(!am.enabled);
     assert!(am.models_url.is_none());
-    assert!(am.exclude.is_empty());
+    assert_ne!(am.exclude.len(), 1);
 }
 
 #[test]

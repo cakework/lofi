@@ -868,6 +868,6 @@ mod tests {
     #[test]
     fn parse_missing_reason_defaults_empty() {
         let d = parse_decision(r#"{"risk":"low"}"#).unwrap();
-        assert!(d.reason.is_empty());
+        assert_eq!(d.reason.len(), 0);
     }
 }

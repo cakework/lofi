@@ -234,7 +234,7 @@ impl ModelRegistry {
                     .or_else(|| p.map(|p| p.service_tiers.clone()))
                     .unwrap_or_default();
                 lofi_types::ModelChoice {
-                    thinking_levels: mc.map(|mc| mc.thinking_levels.clone()).unwrap_or_default(),
+                    thinking_levels: mc.map_or_default(|mc| mc.thinking_levels.clone()),
                     service_tiers,
                     supports_image: m.supports_image,
                     provider: m.provider,
@@ -792,7 +792,7 @@ mod tests {
             by_id["gpt-4o"].thinking_levels,
             vec![ThinkingLevel::Medium, ThinkingLevel::High]
         );
-        assert!(by_id["gpt-4o-mini"].thinking_levels.is_empty());
+        assert_eq!(by_id["gpt-4o-mini"].thinking_levels.len(), 0);
         assert!(by_id["gpt-4o"].supports_image);
         assert!(!by_id["gpt-4o-mini"].supports_image);
         assert_eq!(by_id["gpt-4o"].provider, "openai");

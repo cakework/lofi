@@ -197,7 +197,7 @@ fn print_mode_streams_text_and_reports_tool_calls_on_stderr() {
     );
     assert!(requests[1].body.contains("answer"));
     assert!(requests[1].body.contains("42"));
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 }
 
 #[test]
@@ -452,7 +452,7 @@ fn print_mode_keeps_its_session_under_the_session_dir() {
         !unused.exists(),
         "a run without a session flag wrote a store"
     );
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 }
 
 #[test]
@@ -789,7 +789,7 @@ fn print_mode_refuses_no_session_with_a_session_flag() {
     assert!(!output.status.success(), "the flags conflict");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--no-session conflicts"), "{stderr}");
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 }
 
 #[test]
@@ -1038,7 +1038,7 @@ fn sessions_prune_stays_in_this_workspace_unless_asked_for_all() {
     assert!(all.status.success());
     let all = String::from_utf8_lossy(&all.stdout);
     assert!(all.contains("deleted 1 session(s)"), "{all}");
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
     let gone = fixture.output(&["sessions"]);
     assert_eq!(String::from_utf8_lossy(&gone.stdout), "(no sessions)\n");
 }

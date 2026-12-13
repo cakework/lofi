@@ -123,8 +123,7 @@ fn exec_result_lines(tool: &ToolCall, cx: &Cx) -> Vec<RenderLine> {
     let took = tool
         .elapsed
         .filter(|d| !d.is_zero())
-        .map(|d| format!(", took {}", prim::fmt_duration(d)))
-        .unwrap_or_default();
+        .map_or_default(|d| format!(", took {}", prim::fmt_duration(d)));
     let content = vec![Span::styled(
         format!("{label}{took}"),
         Style::new().fg(t.fg),
@@ -132,8 +131,7 @@ fn exec_result_lines(tool: &ToolCall, cx: &Cx) -> Vec<RenderLine> {
     let display = tool
         .result
         .as_deref()
-        .map(|result| lofi_core::exec_result_display(result, tool.is_error))
-        .unwrap_or_default();
+        .map_or_default(|result| lofi_core::exec_result_display(result, tool.is_error));
     let key = DetailKey::ExecResult(tool.detail_id);
     let deco = vec![Span::raw("  "), Span::raw("  "), Span::raw("  ")];
     let expanded = cx.app.expanded_details.contains_key(&key);

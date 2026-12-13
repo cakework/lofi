@@ -172,8 +172,7 @@ impl SessionCursor {
         self.path
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     }
 
     pub(crate) fn job_owner(&self, id: String) -> JobOwner {

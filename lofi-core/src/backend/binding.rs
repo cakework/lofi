@@ -364,7 +364,7 @@ mod tests {
         }];
         let mut images = Vec::new();
         let json = render_transfer(&history, &mut images).unwrap();
-        assert!(images.is_empty());
+        assert_eq!(images.len(), 0);
         assert!(json.contains("[image omitted: transfer budget]"), "{json}");
     }
 

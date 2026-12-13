@@ -936,7 +936,7 @@ mod tests {
     fn osc8_symbol_only_opens_and_closes_at_link_boundaries() {
         assert_eq!(
             osc8_symbol("https://example.com", "a", true, false),
-            format!("]8;;https://example.com\\a")
+            "]8;;https://example.com\\a"
         );
         assert_eq!(osc8_symbol("https://example.com", "b", false, false), "b");
         assert_eq!(

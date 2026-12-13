@@ -435,11 +435,7 @@ fn convert_exec_result(
     let logs_budget = max_value_bytes.saturating_sub(errors_bytes);
     // Cloned, not taken: a stop this conversion ends in carries the logs the
     // guest printed before it.
-    let mut logs = logs
-        .lock()
-        .ok()
-        .map(|logs| logs.clone())
-        .unwrap_or_default();
+    let mut logs = logs.lock().ok().map_or_default(|logs| logs.clone());
     let logs_truncated = truncate_logs(&mut logs, logs_budget);
     let value_budget = max_value_bytes
         .saturating_sub(errors_bytes)

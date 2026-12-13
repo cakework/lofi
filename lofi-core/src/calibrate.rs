@@ -117,7 +117,7 @@ fn resolve_thresholds(config: &Config, args: &CalibrateArgs) -> Thresholds {
         .auto_mode
         .as_ref()
         .and_then(|mode| mode.decision.as_ref());
-    let file_or_default = file.map(Thresholds::from_config).unwrap_or_default();
+    let file_or_default = file.map_or_default(Thresholds::from_config);
     Thresholds {
         wide_scope_mass: args
             .thresholds

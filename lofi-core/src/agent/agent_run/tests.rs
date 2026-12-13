@@ -529,7 +529,7 @@ fn strip_image_blocks_downgrades_tool_result_images() {
             assert!(content.contains("read image.png"));
             assert!(content.contains("image omitted"));
             assert!(content.contains("image/png"));
-            assert!(images.is_empty());
+            assert_eq!(images.len(), 0);
         }
         other => panic!("expected ToolResult, got {other:?}"),
     }

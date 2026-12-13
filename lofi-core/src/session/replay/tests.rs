@@ -634,7 +634,7 @@ fn failed_turn_does_not_hide_prior_cancelled_turn() {
 fn outstanding_job_ids_returns_empty_on_no_markers() {
     let mut events = vec![user_msg("hello")];
     chain(&mut events);
-    assert!(outstanding_job_ids(&events).is_empty());
+    assert_eq!(outstanding_job_ids(&events).len(), 0);
 }
 
 #[test]
@@ -661,7 +661,7 @@ fn outstanding_job_ids_returns_all_when_none_finished() {
 fn outstanding_job_ids_returns_empty_when_all_finished() {
     let mut events = vec![job_started(3), job_finished(3), user_msg("done")];
     chain(&mut events);
-    assert!(outstanding_job_ids(&events).is_empty());
+    assert_eq!(outstanding_job_ids(&events).len(), 0);
 }
 
 #[test]
@@ -732,7 +732,7 @@ fn timer_records_returns_the_last_state_on_the_lineage() {
 fn timer_records_returns_empty_when_a_later_state_cleared_them() {
     let mut events = vec![timer_state(&[timer(1)]), timer_state(&[])];
     chain(&mut events);
-    assert!(timer_records(&events).is_empty());
+    assert_eq!(timer_records(&events).len(), 0);
 }
 
 #[test]

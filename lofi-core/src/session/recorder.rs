@@ -686,7 +686,7 @@ mod tests {
             other => panic!("expected turn end, got {other:?}"),
         }
         assert_eq!(events.len(), i + 1);
-        assert!(!events[0].id.is_empty());
+        assert_ne!(events[0].id.len(), 0);
         assert!(events[0].parent_id.is_none());
         for pair in events.windows(2) {
             assert_eq!(pair[1].parent_id.as_deref(), Some(pair[0].id.as_str()));

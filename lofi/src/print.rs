@@ -339,8 +339,7 @@ async fn run_print_turn(
     let mut transcript = open_transcript(opts, &agent.run_model(), agent.system_prompt())?;
     let mut messages = transcript
         .as_mut()
-        .map(PrintTranscript::take_history)
-        .unwrap_or_default();
+        .map_or_default(PrintTranscript::take_history);
     if let Some(todos) = transcript.as_mut().map(PrintTranscript::take_todos) {
         if !todos.is_empty() {
             agent.tool_executor().todos().restore(todos);

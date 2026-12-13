@@ -470,10 +470,9 @@ pub(crate) async fn wait_cancel_flag(
             }
             notified.await;
         }
-    } else {
-        while !flag.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    }
+    while !flag.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 

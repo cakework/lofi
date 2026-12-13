@@ -378,11 +378,7 @@ impl JobRegistry {
     /// the line and the notice prompt change in one frame.
     #[must_use]
     pub fn take_notices(&self) -> Vec<JobNotice> {
-        self.inner
-            .pending
-            .lock()
-            .map(|mut q| q.drain())
-            .unwrap_or_default()
+        self.inner.pending.lock().map_or_default(|mut q| q.drain())
     }
 
     /// Point-in-time snapshot of every job this session owns, newest first.

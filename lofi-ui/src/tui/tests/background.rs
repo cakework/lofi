@@ -228,7 +228,7 @@ fn shift_x_asks_before_stopping_every_row_of_the_tab() {
     handle_event(&plain_key(KeyCode::Char('X')), &mut a, None, &mut run);
     assert_eq!(timers.listing().len(), 2, "X must ask first");
     handle_event(&plain_key(KeyCode::Char('y')), &mut a, None, &mut run);
-    assert!(timers.listing().is_empty());
+    assert_eq!(timers.listing().len(), 0);
 }
 
 #[test]
@@ -658,7 +658,7 @@ fn a_handover_notice_stays_until_the_run_records_it() {
         prompt: notice,
         kind: PromptKind::Notice,
     });
-    assert!(a.startup_notices.is_empty());
+    assert_eq!(a.startup_notices.len(), 0);
     assert!(!a.notices_in_flight);
 }
 
@@ -794,7 +794,7 @@ fn a_branch_switch_replaces_the_rows_and_the_pending_handover_notice() {
         a.stale_jobs.is_empty(),
         "a lineage with nothing stale has no rows"
     );
-    assert!(a.startup_notices.is_empty());
+    assert_eq!(a.startup_notices.len(), 0);
 }
 
 #[test]
@@ -819,6 +819,6 @@ fn a_new_session_reports_a_dropped_set_it_could_not_record() {
     );
     // `/new` sheds the timers either way; the warning is the transcript's.
     a.reset_session_jobs();
-    assert!(a.timers().unwrap().records().is_empty());
-    assert!(a.timers_recorded.is_empty());
+    assert_eq!(a.timers().unwrap().records().len(), 0);
+    assert_eq!(a.timers_recorded.len(), 0);
 }

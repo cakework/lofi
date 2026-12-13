@@ -360,7 +360,7 @@ mod tests {
         let mut input = b"]".to_vec();
         input.resize(1024 * 1024, b'x');
         assert_eq!(stripper.feed(&input), "");
-        assert!(stripper.utf8.is_empty());
+        assert_eq!(stripper.utf8.len(), 0);
     }
 
     #[test]

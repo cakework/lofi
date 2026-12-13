@@ -134,8 +134,7 @@ pub(super) struct RunOutcome {
 pub(super) fn carried_spend(registry: &SubagentRegistry, id: &str) -> Rollup {
     lock(&registry.entries)
         .get(id)
-        .map(|entry| entry.carried.clone())
-        .unwrap_or_default()
+        .map_or_default(|entry| entry.carried.clone())
 }
 
 /// Append the run's terminal record as the leaf of the transcript so a
@@ -268,7 +267,7 @@ fn read_settled_marker(path: &Path) -> Option<SettledRun> {
                 "cost": cost.unwrap_or(0.0),
             })
         });
-        let carried = prior.as_ref().map(Rollup::from).unwrap_or_default();
+        let carried = prior.as_ref().map_or_default(Rollup::from);
         Some(SettledRun {
             status: Status::from_marker(&status),
             result,

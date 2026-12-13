@@ -208,21 +208,17 @@ pub fn open(api: Api, cfg: &ProviderConfig) -> Result<Box<dyn Provider>> {
 #[allow(clippy::must_use_candidate)]
 pub fn effective_credentials(cfg: &ProviderConfig) -> (String, HashMap<String, String>) {
     if cfg.no_auth {
-        let headers = cfg
-            .headers
-            .as_ref()
-            .map(|h| {
-                h.iter()
-                    .filter(|(k, _)| {
-                        !matches!(
-                            k.to_ascii_lowercase().as_str(),
-                            "authorization" | "x-api-key" | "x-goog-api-key"
-                        )
-                    })
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let headers = cfg.headers.as_ref().map_or_default(|h| {
+            h.iter()
+                .filter(|(k, _)| {
+                    !matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "authorization" | "x-api-key" | "x-goog-api-key"
+                    )
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        });
         (String::new(), headers)
     } else {
         (
@@ -495,7 +491,7 @@ const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 /// transcript. Keeps scheme, host, port, and path so the endpoint is still
 /// identifiable.
 fn redact_url(url: &reqwest::Url) -> String {
-    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let port = url.port().map_or_default(|p| format!(":{p}"));
     format!(
         "{}://{}{}{}",
         url.scheme(),
@@ -680,7 +676,7 @@ mod tests {
             ("x-routing".to_string(), "eu".to_string()),
         ]));
         let (key, headers) = effective_credentials(&c);
-        assert!(key.is_empty());
+        assert_eq!(key, "");
         assert!(!headers.contains_key("Authorization"));
         assert!(!headers.contains_key("x-api-key"));
         assert_eq!(headers.get("x-routing").map(String::as_str), Some("eu"));

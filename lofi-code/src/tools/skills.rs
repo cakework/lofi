@@ -39,7 +39,7 @@ impl BuiltinTools {
         let name = name.to_string();
         tokio::task::spawn_blocking(move || {
             let (path, source) = this.resolve_skill_path(&name)?;
-            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let dir = path.parent().map_or_default(Path::to_path_buf);
             Ok(json!({
                 "ok": true,
                 "name": name,

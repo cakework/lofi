@@ -335,9 +335,10 @@ fn argument_delta_after_done_is_ignored() {
     map_openai_responses_event(&added, &mut state).unwrap();
     map_openai_responses_event(&done, &mut state).unwrap();
 
-    assert!(map_openai_responses_event(&late, &mut state)
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        map_openai_responses_event(&late, &mut state).unwrap().len(),
+        0
+    );
 }
 
 #[test]
@@ -465,9 +466,10 @@ fn completed_reasoning_item_does_not_duplicate_streamed_summary() {
             "summary":[{"type":"summary_text","text":"Checked the inputs."}]
         }
     });
-    assert!(map_openai_responses_event(&done, &mut state)
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        map_openai_responses_event(&done, &mut state).unwrap().len(),
+        0
+    );
 }
 
 #[test]

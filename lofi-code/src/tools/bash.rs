@@ -90,8 +90,7 @@ impl BuiltinTools {
         let suffix = decision
             .matched_command
             .as_deref()
-            .map(|c| format!(" (command: {c})"))
-            .unwrap_or_default();
+            .map_or_default(|c| format!(" (command: {c})"));
         // A deny is authoritative and wins over steering; steering refuses
         // only what would otherwise run or prompt. The backgrounding deny
         // has no opt-out: it stays a refusal with and without steering.

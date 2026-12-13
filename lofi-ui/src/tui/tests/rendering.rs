@@ -726,7 +726,7 @@ fn render_tree_smoke() {
     });
     // Turn is done (run not active): must not panic and must render.
     let text = render_turns(&a, 80);
-    assert!(!text.lines.is_empty());
+    assert_ne!(text.lines.len(), 0);
 }
 
 #[test]

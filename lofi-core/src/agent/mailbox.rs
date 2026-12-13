@@ -211,11 +211,7 @@ impl Mailbox {
             let mut st = lock(&self.state);
             st.open.remove(id);
             st.closed.insert(id.to_string(), reason.to_string());
-            let queued: VecDeque<Value> = st
-                .inboxes
-                .get_mut(id)
-                .map(std::mem::take)
-                .unwrap_or_default();
+            let queued: VecDeque<Value> = st.inboxes.get_mut(id).map_or_default(std::mem::take);
             for mut message in queued {
                 if let Some(seq) = message["seq"].as_u64() {
                     // The record belongs to this critical section: a session
@@ -513,16 +509,14 @@ impl Mailbox {
                 let messages: Vec<Value> = st
                     .inboxes
                     .get(PARENT_ADDRESS)
-                    .map(|queue| queue.iter().cloned().collect())
-                    .unwrap_or_default();
+                    .map_or_default(|queue| queue.iter().cloned().collect());
                 json!({ "ok": true, "messages": messages, "inboxes": inboxes })
             }
             None => {
                 let messages: Vec<Value> = st
                     .inboxes
                     .get(me)
-                    .map(|queue| queue.iter().cloned().collect())
-                    .unwrap_or_default();
+                    .map_or_default(|queue| queue.iter().cloned().collect());
                 json!({ "ok": true, "agent_id": me, "messages": messages })
             }
         }
@@ -1000,7 +994,7 @@ mod tests {
         // A receive must not deliver or forget the message.
         let read = mailbox.receive("child-a", &json!({})).await;
         assert_eq!(read["closed"], true);
-        assert!(read["messages"].as_array().unwrap().is_empty());
+        assert_eq!(read["messages"].as_array().unwrap().len(), 0);
         let listed = mailbox.list(PARENT_ADDRESS, true, &json!({ "agent_id": "child-a" }));
         assert_eq!(listed["messages"][0]["body"], "task");
         assert_eq!(listed["messages"][0]["undelivered"], "cancelled");

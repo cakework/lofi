@@ -118,8 +118,7 @@ impl App {
     pub(crate) fn running_subagents(&self) -> Vec<lofi_core::SubagentRunning> {
         self.subagents()
             .as_ref()
-            .map(lofi_core::SubagentRegistry::running)
-            .unwrap_or_default()
+            .map_or_default(lofi_core::SubagentRegistry::running)
     }
 
     pub(crate) fn has_running_subagents(&self) -> bool {

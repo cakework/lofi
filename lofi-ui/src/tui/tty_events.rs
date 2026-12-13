@@ -387,7 +387,7 @@ mod tests {
             [TuiEvent::Input(Event::Key(key))]
                 if key.code == crossterm::event::KeyCode::Esc
         ));
-        assert!(parser.buffer.is_empty());
+        assert_eq!(parser.buffer.len(), 0);
         assert!(parser.escape_deadline.is_none());
     }
 

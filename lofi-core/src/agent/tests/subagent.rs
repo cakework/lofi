@@ -2573,7 +2573,7 @@ async fn running_reports_in_flight_runs_with_a_bounded_task_preview() {
     assert_eq!(running[0].task.chars().count(), 81);
     assert!(running[0].task.ends_with('\u{2026}'));
     // Nothing has run or streamed yet, so the row names only the handle.
-    assert!(running[0].activity.is_empty());
+    assert_eq!(running[0].activity.len(), 0);
 
     hook(SubagentOp::Kill, json!({ "id": id })).await;
 }

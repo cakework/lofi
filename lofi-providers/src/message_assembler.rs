@@ -705,7 +705,7 @@ mod tests {
             id: "t0".to_string(),
         });
         assembler.push(StreamingEvent::TextDelta("tail".to_string()));
-        assert!(assembler.open_tool_ids().is_empty());
+        assert_eq!(assembler.open_tool_ids().len(), 0);
     }
 
     #[test]

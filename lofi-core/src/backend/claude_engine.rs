@@ -370,10 +370,7 @@ fn reply(
 ) -> Reply {
     Reply {
         exchange,
-        appended: fold
-            .lock()
-            .map(|mut fold| fold.take_appended())
-            .unwrap_or_default(),
+        appended: fold.lock().map_or_default(|mut fold| fold.take_appended()),
         facts,
         window: session.as_deref().and_then(CliSession::context_window),
         reported: reported.lock().ok().and_then(|reported| reported.clone()),

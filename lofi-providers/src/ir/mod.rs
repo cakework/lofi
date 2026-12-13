@@ -288,7 +288,7 @@ mod tests {
 
         let prepared = messages_for_model(&target, &messages).unwrap();
 
-        assert!(prepared[0].blocks.is_empty());
+        assert_eq!(prepared[0].blocks.len(), 0);
     }
 
     #[test]
@@ -325,7 +325,7 @@ mod tests {
 
         let prepared = messages_for_model(&target, &messages).unwrap();
 
-        assert!(prepared[0].blocks.is_empty());
+        assert_eq!(prepared[0].blocks.len(), 0);
     }
 
     #[test]

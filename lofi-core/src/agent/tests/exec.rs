@@ -69,9 +69,9 @@ fn parse_exec_input_extracts_fields() {
 #[test]
 fn parse_exec_input_missing_code_is_empty() {
     let (code, strings, description) = parse_exec_input(&serde_json::Value::Null);
-    assert!(code.is_empty());
+    assert_eq!(code.len(), 0);
     assert!(strings.is_empty());
-    assert!(description.is_empty());
+    assert_eq!(description.len(), 0);
 }
 
 #[test]

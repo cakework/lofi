@@ -38,8 +38,7 @@ fn scan_chunk(
         }
         let rel = file
             .strip_prefix(root)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|p| p.to_string_lossy().into_owned());
         let Ok(text) = std::fs::read_to_string(file) else {
             unreadable += 1;
             continue;

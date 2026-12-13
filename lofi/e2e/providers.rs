@@ -571,7 +571,7 @@ fn provider_reported_stream_errors_fail_without_silent_partial_answers() {
             "{model}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(String::from_utf8_lossy(&output.stdout).trim().is_empty());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "");
     }
     assert_eq!(server.request_count(), 4);
 }
@@ -718,7 +718,7 @@ fn vision_model_switches_preserve_tool_image_data() {
                     .to_string()
             };
             let original = image_data(source, &requests[1].body);
-            assert!(!original.is_empty());
+            assert_ne!(original, "");
             assert_eq!(
                 image_data(target, &requests[2].body),
                 original,

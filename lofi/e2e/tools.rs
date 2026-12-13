@@ -531,9 +531,9 @@ fn responses_tool_response_without_argument_deltas(
     code: Option<&str>,
 ) -> MockResponse {
     let item_id = format!("item-{call_id}");
-    let arguments = code
-        .map(|code| serde_json::json!({ "code": code, "description": "run code" }).to_string())
-        .unwrap_or_default();
+    let arguments = code.map_or_default(|code| {
+        serde_json::json!({ "code": code, "description": "run code" }).to_string()
+    });
     let added = serde_json::json!({
         "type": "response.output_item.added",
         "item": {

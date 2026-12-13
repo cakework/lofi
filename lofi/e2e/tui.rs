@@ -826,7 +826,7 @@ fn no_model_mode_launches_and_rejects_prompts_without_a_request() {
     tui.clear_output();
     tui.submit("prompt with no model");
     tui.wait_for("No models configured", WAIT);
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 }
 
 #[test]
@@ -839,7 +839,7 @@ fn no_session_mode_runs_without_writing_a_transcript() {
     tui.wait_for("ephemeral answer marker", WAIT);
     tui.submit("/session");
     tui.wait_for("No session file", WAIT);
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 }
 
 #[test]
@@ -1580,7 +1580,7 @@ return { recall, result };"#,
     assert_eq!(requests.len(), 2);
     assert!(requests[1].body.contains("recall unavailable"));
     assert!(requests[1].body.contains("result unavailable"));
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 }
 
 #[test]

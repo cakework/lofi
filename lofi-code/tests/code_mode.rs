@@ -1104,7 +1104,7 @@ async fn job_notify_disabled_suppresses_notice() {
     .await
     .unwrap();
     wait_for_job(&cx, spawned.value["id"].as_str().unwrap()).await;
-    assert!(jobs.take_notices().is_empty());
+    assert_eq!(jobs.take_notices().len(), 0);
 }
 
 #[tokio::test]
@@ -1163,7 +1163,7 @@ async fn notify_cancel_cancels_pending_timers() {
                return (await lofi.notifyCancel()).cancelled;";
     let res = exec(src, &cx, &ExecOptions::default()).await.unwrap();
     assert_eq!(res.value, json!(2));
-    assert!(cx.session.timers.take_notices().is_empty());
+    assert_eq!(cx.session.timers.take_notices().len(), 0);
 }
 
 #[tokio::test]

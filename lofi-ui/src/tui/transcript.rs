@@ -674,9 +674,7 @@ impl App {
             self.layout.frozen_width = width;
             // Stale heights are estimates at the new width: the tick loop
             // re-measures them.
-            for estimated in &mut self.layout.frozen_heights_estimated {
-                *estimated = true;
-            }
+            self.layout.frozen_heights_estimated.fill(true);
             // Re-measure from the end: the cursor is an exclusive upper
             // bound that remeasure_heights_step walks down to zero.
             self.layout.height_remeasure_from = Some(self.layout.frozen_heights.len());
@@ -918,12 +916,11 @@ impl App {
     /// Turns whose stored height intersects the window [off, off + height).
     /// None when the window is past the end of the stored heights.
     fn frozen_range_at(&self, off: usize, height: usize) -> Option<(usize, usize)> {
-        let frozen = self.layout.frozen_heights.len();
         let end = off.saturating_add(height);
         let mut pos = 0usize;
         let mut visible: Option<(usize, usize)> = None;
-        for idx in 0..frozen {
-            let turn_end = pos.saturating_add(self.layout.frozen_heights[idx]);
+        for (idx, stored) in self.layout.frozen_heights.iter().enumerate() {
+            let turn_end = pos.saturating_add(*stored);
             if turn_end > off && pos < end {
                 visible = Some(visible.map_or((idx, idx), |(first, _)| (first, idx)));
             }
@@ -1057,11 +1054,7 @@ impl Transcript {
         expanded: bool,
         cursor: Option<&store::SessionCursor>,
     ) -> Arc<Turn> {
-        let prompt = self
-            .turns
-            .get(idx)
-            .map(|t| t.prompt.clone())
-            .unwrap_or_default();
+        let prompt = self.turns.get(idx).map_or_default(|t| t.prompt.clone());
         let empty = Turn {
             prompt,
             kind: lofi_types::PromptKind::User,

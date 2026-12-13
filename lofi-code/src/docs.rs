@@ -321,7 +321,7 @@ mod tests {
     fn search_finds_by_name() {
         let res = docs_search("bash");
         let results = res["results"].as_array().unwrap();
-        assert!(!results.is_empty());
+        assert_ne!(!results.len(), 0);
         assert_eq!(results[0]["name"], "lofi.bash");
     }
 
@@ -329,7 +329,7 @@ mod tests {
     fn search_excerpt_picks_the_most_matching_line() {
         let res = docs_search("wait for background job completion");
         let results = res["results"].as_array().unwrap();
-        assert!(!results.is_empty());
+        assert_ne!(!results.len(), 0);
         assert_eq!(results[0]["name"].as_str().unwrap(), "lofi.jobSpawn");
         let excerpt = results[0]["excerpt"].as_str().unwrap();
         assert!(
@@ -342,7 +342,7 @@ mod tests {
     fn search_finds_by_concept() {
         let res = docs_search("truncated filtering");
         let results = res["results"].as_array().unwrap();
-        assert!(!results.is_empty());
+        assert_ne!(!results.len(), 0);
         let names: Vec<&str> = results
             .iter()
             .map(|r| r["name"].as_str().unwrap())
@@ -360,7 +360,7 @@ mod tests {
     fn search_multi_term_scores_higher() {
         let res = docs_search("read file");
         let results = res["results"].as_array().unwrap();
-        assert!(!results.is_empty());
+        assert_ne!(!results.len(), 0);
         assert_eq!(results[0]["name"], "lofi.read");
     }
 

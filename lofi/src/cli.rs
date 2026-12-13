@@ -581,8 +581,7 @@ fn format_ts(ms: u64) -> String {
     i64::try_from(ms)
         .ok()
         .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-        .map(|at| at.strftime("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
+        .map_or_default(|at| at.strftime("%Y-%m-%d %H:%M").to_string())
 }
 
 async fn list_models() -> anyhow::Result<()> {

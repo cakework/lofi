@@ -20,8 +20,7 @@ impl BuiltinTools {
                 let rel = entry
                     .path()
                     .strip_prefix(&strip_root)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|p| p.to_string_lossy().into_owned());
                 entries.push(rel);
             }
             if entries.len() > MAX_LS_ENTRIES {

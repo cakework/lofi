@@ -544,8 +544,7 @@ fn parent_branch_point(index: &TreeIndex, position: usize) -> String {
     match index.kind(position) {
         IndexKind::UserPrompt | IndexKind::TurnFailed | IndexKind::TurnCancelled => index
             .parent(position)
-            .map(|parent| index.id(parent).to_event_id())
-            .unwrap_or_default(),
+            .map_or_default(|parent| index.id(parent).to_event_id()),
         _ => index.id(position).to_event_id(),
     }
 }
@@ -640,13 +639,11 @@ fn compaction_tree_row(ctx: &TreeCtx, position: usize) -> TreeRowFields {
         // unresolvable kept event leaves no revert target, as before.
         kept_parent
             .and_then(|kept| ctx.index.parent(kept as usize))
-            .map(|parent| ctx.index.id(parent).to_event_id())
-            .unwrap_or_default()
+            .map_or_default(|parent| ctx.index.id(parent).to_event_id())
     } else {
         ctx.index
             .parent(position)
-            .map(|parent| ctx.index.id(parent).to_event_id())
-            .unwrap_or_default()
+            .map_or_default(|parent| ctx.index.id(parent).to_event_id())
     };
     (
         format!("compact: Compacted {summarized} messages \u{00b7} kept {kept}"),
@@ -861,8 +858,7 @@ pub fn load_prompt_text(cursor: &SessionCursor, offset: u64) -> String {
         .display_event_at(offset)
         .ok()
         .as_ref()
-        .map(prompt_text_from_event)
-        .unwrap_or_default()
+        .map_or_default(prompt_text_from_event)
 }
 
 struct ToolRow {
@@ -1002,8 +998,7 @@ pub fn load_failed_error(cursor: &SessionCursor, offset: u64) -> String {
         .display_event_at(offset)
         .ok()
         .as_ref()
-        .map(failed_error_from_event)
-        .unwrap_or_default()
+        .map_or_default(failed_error_from_event)
 }
 
 fn load_compaction_details(cursor: &SessionCursor, offset: u64) -> (usize, usize, bool, String) {

@@ -30,7 +30,7 @@ fn map_response_completed(v: &Value) -> StreamingEvent {
         None => Some(lofi_types::StopReason::EndTurn),
     };
     StreamingEvent::Done {
-        usage: usage.map(usage_from_openai_responses).unwrap_or_default(),
+        usage: usage.map_or_default(usage_from_openai_responses),
         stop_reason,
     }
 }

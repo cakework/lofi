@@ -93,7 +93,7 @@ fn reset_clears_every_owner() {
     registry.schedule_at(Some("sub"), past(), None);
     registry.schedule_at(None, past(), None);
     registry.reset();
-    assert!(registry.take_notices().is_empty());
+    assert_eq!(registry.take_notices().len(), 0);
     assert_eq!(registry.cancel_owner(None), 0);
 }
 
@@ -123,7 +123,7 @@ fn a_restored_timer_fires_once_and_keeps_its_id() {
     registry.restore(&[record]);
     assert_eq!(registry.listing()[0].id, 7);
     assert_eq!(registry.take_notices(), vec!["notifyAt fired: wake"]);
-    assert!(registry.take_notices().is_empty());
+    assert_eq!(registry.take_notices().len(), 0);
 }
 
 #[test]
@@ -256,7 +256,7 @@ async fn notify_cancel_cancels_both_kinds() {
     let res = tools.notify_cancel(Value::Null).await.unwrap();
     assert_eq!(res["ok"], json!(true));
     assert_eq!(res["cancelled"], json!(2));
-    assert!(tools.session.timers.take_notices().is_empty());
+    assert_eq!(tools.session.timers.take_notices().len(), 0);
 }
 
 #[tokio::test]

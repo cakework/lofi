@@ -834,12 +834,12 @@ fn fresh_and_empty_continue_sessions_are_created_lazily() {
     let mut fresh = fixture.spawn(&[]);
     fresh.submit("/quit");
     fresh.wait_exit();
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
 
     let mut continued = fixture.spawn(&["--continue"]);
     continued.submit("/quit");
     continued.wait_exit();
-    assert!(fixture.session_files().is_empty());
+    assert_eq!(fixture.session_files().len(), 0);
     assert_eq!(server.request_count(), 0);
 }
 

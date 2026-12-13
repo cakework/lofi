@@ -173,9 +173,7 @@ impl WorkspaceState {
     /// document only costs one more prompt.
     #[must_use]
     pub fn grants(&self) -> Vec<WorkspaceGrant> {
-        std::fs::read(&self.path)
-            .map(|bytes| parse_grants(&bytes))
-            .unwrap_or_default()
+        std::fs::read(&self.path).map_or_default(|bytes| parse_grants(&bytes))
     }
 
     /// The remembered grant that covers `dir` and allows `requested`.
@@ -297,7 +295,7 @@ fn parse_grants(bytes: &[u8]) -> Vec<WorkspaceGrant> {
         Some(1) => value
             .get("dirs")
             .and_then(serde_json::Value::as_array)
-            .map(|dirs| {
+            .map_or_default(|dirs| {
                 dirs.iter()
                     .filter_map(serde_json::Value::as_str)
                     .map(|dir| WorkspaceGrant {
@@ -305,12 +303,11 @@ fn parse_grants(bytes: &[u8]) -> Vec<WorkspaceGrant> {
                         access: lofi_types::Access::Write,
                     })
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         Some(2) => value
             .get("grants")
             .and_then(serde_json::Value::as_array)
-            .map(|grants| {
+            .map_or_default(|grants| {
                 grants
                     .iter()
                     .filter_map(|g| {
@@ -329,8 +326,7 @@ fn parse_grants(bytes: &[u8]) -> Vec<WorkspaceGrant> {
                         })
                     })
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         _ => Vec::new(),
     }
 }

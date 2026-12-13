@@ -55,9 +55,7 @@ fn resumed_with_estimates(turns: usize) -> App {
         snap.contiguous,
     )
     .unwrap();
-    for range in &mut a.transcript.turn_byte_ranges {
-        *range = Some((0, 20_000));
-    }
+    a.transcript.turn_byte_ranges.fill(Some((0, 20_000)));
     // Production startup replaces the replayed transcript before the first
     // draw (run.rs).
     a.bump_render_epoch();

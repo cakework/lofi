@@ -104,7 +104,7 @@ impl BuiltinTools {
     /// # Errors
     /// Returns [`Error::Tool`] when `at` is not a parseable RFC 3339
     /// timestamp or `message` is not a string within [`MAX_MESSAGE_CHARS`].
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn notify_at(&self, at: Value, message: Option<Value>) -> Result<Value> {
         let at = at
             .as_str()
@@ -141,7 +141,7 @@ impl BuiltinTools {
     /// Returns [`Error::Tool`] when `every` is not a parseable duration at
     /// least [`MIN_NOTIFY_EVERY`] long, or `message` is not a string within
     /// [`MAX_MESSAGE_CHARS`].
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn notify_every(&self, every: Value, message: Option<Value>) -> Result<Value> {
         let every = every
             .as_str()
@@ -176,7 +176,7 @@ impl BuiltinTools {
     ///
     /// # Errors
     /// Cannot fail; the signature stays uniform with the other bindings.
-    #[allow(clippy::unused_async)]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn notify_cancel(&self, _args: Value) -> Result<Value> {
         let cancelled = self
             .session
