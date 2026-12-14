@@ -380,11 +380,10 @@ fn repeated_thinking_stops_after_failed_recovery_for_all_api_types() {
         tui.wait_for("agent stopped after loop recovery failed", WAIT);
 
         assert_eq!(server.request_count(), 2, "{api}");
-        assert!(
-            event_types(&fixture.events()).contains(&"turn_end"),
-            "{api}"
-        );
-        let transcript = transcript_text(&fixture.events());
+        fixture.wait_for_event_count("turn_end", 1);
+        let events = fixture.events();
+        assert!(event_types(&events).contains(&"turn_end"), "{api}");
+        let transcript = transcript_text(&events);
         assert_eq!(
             transcript.matches("A potential loop was detected").count(),
             1,
@@ -495,11 +494,10 @@ fn repeated_tool_results_stop_after_failed_recovery_for_all_api_types() {
         tui.wait_for("agent stopped after loop recovery failed", WAIT);
 
         assert_eq!(server.request_count(), 6, "{api}");
-        assert!(
-            event_types(&fixture.events()).contains(&"turn_end"),
-            "{api}"
-        );
-        let transcript = transcript_text(&fixture.events());
+        fixture.wait_for_event_count("turn_end", 1);
+        let events = fixture.events();
+        assert!(event_types(&events).contains(&"turn_end"), "{api}");
+        let transcript = transcript_text(&events);
         assert_eq!(
             transcript.matches("A potential loop was detected").count(),
             1,
@@ -590,6 +588,7 @@ fn truncated_stream_retry_keeps_the_partial_durable_but_out_of_context() {
 
     tui.submit("truncated response prompt marker");
     tui.wait_for("complete response marker", WAIT);
+    fixture.wait_for_transcript("complete response marker");
 
     assert_eq!(server.request_count(), 2);
     // The streamed partial stays durable, marked discarded, out of context.
@@ -648,6 +647,7 @@ fn transient_provider_failure_retries_then_completes() {
 
     tui.submit("retry prompt marker");
     tui.wait_for("retry answer marker", WAIT);
+    fixture.wait_for_event_count("turn_end", 1);
 
     assert_eq!(server.request_count(), 2);
     let events = fixture.events();
@@ -666,6 +666,7 @@ fn authentication_failure_is_not_retried_and_records_a_failed_turn() {
 
     tui.submit("authentication failure prompt marker");
     tui.wait_for("invalid authentication", WAIT);
+    fixture.wait_for_event_count("turn_failed", 1);
 
     assert_eq!(server.request_count(), 1);
     let events = fixture.events();
@@ -831,6 +832,7 @@ fn retry_exhaustion_after_a_tool_round_records_one_failed_turn() {
 
     tui.submit("exhaust retry after tool");
     tui.wait_for("retry exhaustion final", WAIT);
+    fixture.wait_for_event_count("turn_failed", 1);
 
     assert_eq!(server.request_count(), 4);
     let events = fixture.events();
@@ -865,6 +867,7 @@ fn cancellation_interrupts_a_configured_retry_delay() {
     std::thread::sleep(std::time::Duration::from_millis(100));
     tui.send(b"\x03");
     tui.wait_for("Cancelled", WAIT);
+    fixture.wait_for_event_count("turn_cancelled", 1);
 
     assert_eq!(server.request_count(), 1);
     assert!(event_types(&fixture.events()).contains(&"turn_cancelled"));

@@ -1403,15 +1403,17 @@ fn claude_tree_rollback_starts_a_new_backend_session() {
     let first = std::fs::read_to_string(fixture.workspace.join("claude-session")).unwrap();
     // The journal records turn_end before the app clears its run state.
     tui.wait_idle(WAIT);
+    tui.wait_for_screen("tree second prompt", WAIT);
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
-    // The tree hydrates asynchronously.
-    tui.wait_for("tree first prompt", WAIT);
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    tui.wait_tree_hydrated();
+    tui.wait_for_screen("tree first prompt", WAIT);
     tui.send(b"\x1b[A\x1b[A\r");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.wait_gone("Roll back to a turn", WAIT);
     // A rollback restores the prompt it dropped; start a new one.
     tui.send(b"\x15");
+    // A refused pick leaves the second prompt in the transcript.
+    tui.wait_gone("tree second prompt", WAIT);
     tui.submit("after rollback");
     fixture.wait_for_event_count("turn_end", 3);
     // A rollback rewrites the lineage, so the child context is stale.
@@ -1445,9 +1447,9 @@ fn claude_resume_picker_switches_backend_sessions() {
     tui.submit("/resume");
     tui.wait_for("Resume a session", WAIT);
     tui.send(b"\x1b[B\r");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.wait_gone("Resume a session", WAIT);
+    tui.wait_for_screen("first session marker", WAIT);
     tui.submit("resumed marker");
-    std::thread::sleep(std::time::Duration::from_millis(1500));
     fixture.wait_for_event_count("turn_end", 3);
     // The picker moved to the session that owns the first backend session.
     assert_eq!(
