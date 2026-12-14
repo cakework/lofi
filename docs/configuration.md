@@ -576,20 +576,44 @@ mode = "args"
 | `substring` | Match a contiguous token sequence anywhere in the command. |
 | `args` | Match `prefix:arg1 arg2` (command prefix plus all listed argument tokens anywhere after it) or wildcard `*:arg` (argument tokens on any command). |
 
+`whole`, `pipe`, and `redirect` apply to `[[steer]]` rules only, and the loader rejects them in `[[allow]]`, `[[ask]]`, and `[[deny]]` rules.
+
 ### Steering rules
 
-A `[[steer]]` table refuses a command and names the preferred tool instead. It uses the same `match` and `mode` syntax as approval rules, unwraps command wrappers, and strips leading `NAME=value` assignments before matching:
+A `[[steer]]` table refuses a command and names the preferred tool instead. It uses the same `match` and `mode` syntax as approval rules, with three modes of its own (see below), unwraps command wrappers, and strips leading `NAME=value` assignments before matching. An optional `tools` list names the calls the rule refuses: `["bash"]`, `["jobSpawn"]`, or both when the list is absent.
 
 ```toml
 [[steer]]
 match = "git"
 mode = "prefix"
 hint = "Use jj instead: jj status, jj diff -s, jj commit."
+tools = ["bash"]
 ```
 
-Lofi formats the refusal as `Steering: {hint}` followed by `Set steer: false to run this command.` on the next line. Configuration loading fails if `hint` is empty or repeats `steer: false`. Precedence runs `deny` over `steer`, and `steer` over `allow` and `ask`, with the first matching `[[steer]]` rule in file order reported.
+Lofi formats the refusal as `Steering: {hint}` followed by `Set steer: false to run this command.` on the next line. Precedence runs `deny` over `steer`, and `steer` over `allow` and `ask`, with the first matching `[[steer]]` rule in file order reported.
 
-Lofi includes built-in steering for foreground `sleep` and for running the `claude` or `codex` CLI. Configured `[[steer]]` rules run first, so a configured match anywhere in a compound command replaces built-in hints. Passing `steer: false` in `lofi.bash` disables steering while keeping `allow`, `ask`, and `deny` active. `lofi policy explain` prints a `steer:` line for configured rules only, and `lofi.jobSpawn` never steers.
+Three modes read the shape of the line instead of its words. `whole` matches when the whole line is one invocation of the program `match` names, with any arguments and no operator, redirect, or group. `pipe` matches when a pipeline's last stage starts with `match`. `redirect` matches when the command writes by redirect to a file that nothing else in the command reads, and needs no `match`. These modes work in `[[steer]]` rules only.
+
+Lofi ships a predefined list of steering rules, written as the same entries:
+
+| `match` | `mode` | Refuses |
+| --- | --- | --- |
+| `sleep` | `whole` | A foreground `sleep` call that is the whole command. |
+| `claude`, `codex` | `prefix` | The `claude` or `codex` CLI as the command. |
+| `head`, `tail`, `grep`, `sed -n` | `pipe` | A pipeline whose last stage is that output filter. |
+| `redirect` | `redirect` | A job that redirects its output to a file nothing else in the command reads. |
+
+A rule is known by its `match`, or by its `mode` when it has no `match`, as the `redirect` rule does. An entry with the `match` of a shipped rule replaces that rule, and `enabled = false` on an entry with that `match` turns the rule off:
+
+```toml
+[[steer]]
+match = "sleep"
+enabled = false
+```
+
+The `sleep` rule covers `lofi.bash` alone, because a job outlives the turn. Configured rules and shipped rules form one ordered list: the rules `[[steer]]` entries define, in file order, then the shipped rules no entry replaces or turns off, and the first match decides. Passing `steer: false` disables steering while keeping `allow`, `ask`, and `deny` active. `lofi policy explain` prints a `steer:` line naming the rule that refused: its `match`, or `redirect`.
+
+Configuration loading fails if `hint` is empty or repeats `steer: false`, if a rule has no `mode` or a `match` its mode needs, if two entries define one rule, or if `enabled = false` names no rule. The refusal text is fixed per rule, so a hint names the tool to use instead of the text that matched.
 
 ### Command wrappers
 

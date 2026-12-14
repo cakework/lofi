@@ -1,4 +1,4 @@
-use lofi_types::{CommandEntry, HeredocPolicy, MatchMode, PolicyAction, RedirectPolicy};
+use lofi_types::{CommandEntry, HeredocPolicy, MatchMode, PolicyAction, RedirectPolicy, SteerTool};
 
 use super::extract::{extract_commands, CommandSource, ExtractedCommand, WrapperRuleMap};
 use super::token::{tokenize, Token};
@@ -38,8 +38,9 @@ pub struct ResolvedPolicy {
     /// `ask_rule`, which keeps auto mode out of it.
     pub ask: Vec<CommandEntry>,
     pub deny: Vec<CommandEntry>,
-    /// The `[[steer]]` rules, in file order.
-    pub steer: Vec<lofi_types::SteerEntry>,
+    /// Configured entries in file order, then the shipped rules; the first
+    /// match wins.
+    pub steering: Vec<super::steer::SteerRule>,
     pub wrappers: WrapperRuleMap,
     pub redirects: RedirectPolicy,
     pub heredocs: HeredocPolicy,
@@ -47,32 +48,14 @@ pub struct ResolvedPolicy {
 }
 
 impl ResolvedPolicy {
-    /// The configured steering rule that matches `command`, first in file
-    /// order. Every extracted command counts, so a wrapper exposes what it
-    /// runs, exactly as it does for the approval rules.
+    /// The steering refusal for `command` that applies to `tool`, or none.
     #[must_use]
-    pub fn steer_rule_for(&self, command: &str) -> Option<&lofi_types::SteerEntry> {
-        if self.steer.is_empty() {
-            return None;
-        }
-        let tokens = tokenize(command).ok()?;
-        let mut cmds = extract_commands(&tokens, CommandSource::Direct, &self.wrappers);
-        // A leading `NAME=value` word hides the command from both the rules
-        // and the wrapper unwrapping, so the stripped text is extracted too:
-        // `FOO=1 env git status` is the `git` call a rule names.
-        for cmd in cmds.clone() {
-            let stripped = without_leading_assignments(&cmd);
-            if stripped.full_text == cmd.full_text {
-                continue;
-            }
-            if let Ok(tokens) = tokenize(&stripped.full_text) {
-                cmds.extend(extract_commands(&tokens, cmd.source, &self.wrappers));
-            }
-        }
-        self.steer.iter().find(|rule| {
-            cmds.iter()
-                .any(|cmd| match_entry(cmd, &rule.match_str, rule.mode))
-        })
+    pub fn steering_for(
+        &self,
+        command: &str,
+        tool: SteerTool,
+    ) -> Option<super::steer::SteeringRefusal> {
+        super::steer::refusal_for(&self.steering, command, &self.wrappers, tool)
     }
 
     #[must_use]
@@ -377,18 +360,39 @@ fn without_leading_assignments(cmd: &ExtractedCommand) -> ExtractedCommand {
     }
 }
 
+pub(crate) fn steering_commands(
+    tokens: &[Token],
+    wrappers: &WrapperRuleMap,
+) -> Vec<ExtractedCommand> {
+    let mut cmds = extract_commands(tokens, CommandSource::Direct, wrappers);
+    // A leading `NAME=value` word hides the command from both the rules and
+    // the wrapper unwrapping: `FOO=1 env git status` is a `git` call.
+    for cmd in cmds.clone() {
+        let stripped = without_leading_assignments(&cmd);
+        if stripped.full_text == cmd.full_text {
+            continue;
+        }
+        if let Ok(tokens) = tokenize(&stripped.full_text) {
+            cmds.extend(extract_commands(&tokens, cmd.source, wrappers));
+        }
+    }
+    cmds
+}
+
+/// Whether `text` starts with `m` on a word boundary, ignoring ASCII case.
+pub(crate) fn prefix_match(text: &str, m: &str) -> bool {
+    let text = text.trim_start();
+    text.eq_ignore_ascii_case(m)
+        || (text.len() > m.len()
+            && text.as_bytes()[m.len()] == b' '
+            && text.is_char_boundary(m.len())
+            && text[..m.len()].eq_ignore_ascii_case(m))
+}
+
 pub(crate) fn match_entry(cmd: &ExtractedCommand, match_str: &str, mode: MatchMode) -> bool {
     match mode {
         MatchMode::Exact => cmd.full_text.trim().eq_ignore_ascii_case(match_str),
-        MatchMode::Prefix => {
-            let text = cmd.full_text.trim_start();
-            let m = match_str;
-            text.eq_ignore_ascii_case(m)
-                || (text.len() > m.len()
-                    && text.as_bytes()[m.len()] == b' '
-                    && text.is_char_boundary(m.len())
-                    && text[..m.len()].eq_ignore_ascii_case(m))
-        }
+        MatchMode::Prefix => prefix_match(&cmd.full_text, match_str),
         MatchMode::Substring => {
             let match_tokens: Vec<&str> = match_str.split_whitespace().collect();
             if match_tokens.is_empty() || match_tokens.len() > cmd.words.len() {
@@ -401,6 +405,10 @@ pub(crate) fn match_entry(cmd: &ExtractedCommand, match_str: &str, mode: MatchMo
                     .all(|(a, b)| a.eq_ignore_ascii_case(b))
             })
         }
+        // These three read the whole token stream, which an extracted
+        // command no longer carries: the loader rejects them in approval
+        // rules.
+        MatchMode::Whole | MatchMode::Pipe | MatchMode::Redirect => false,
         MatchMode::Args => {
             let (prefix, required) = match match_str.split_once(':') {
                 Some((p, r)) => (p, Some(r)),
@@ -692,8 +700,10 @@ mod tests {
         ShellPolicyConfig {
             steer: vec![SteerEntry {
                 match_str: "git".into(),
-                mode: MatchMode::Prefix,
+                mode: Some(MatchMode::Prefix),
                 hint: text.into(),
+                tools: Vec::new(),
+                enabled: true,
             }],
             ..ShellPolicyConfig::default()
         }
@@ -702,20 +712,24 @@ mod tests {
     #[test]
     fn a_steer_rule_matches_the_program_and_not_an_argument() {
         let p = defaults::resolve(&steering("Use jj instead."));
-        assert_eq!(
-            p.steer_rule_for("git status")
-                .map(|rule| rule.hint.as_str()),
-            Some("Use jj instead.")
-        );
+        let refused = p.steering_for("git status", SteerTool::Bash).unwrap();
+        assert_eq!(refused.rule, "git");
+        assert!(refused.message.contains("Use jj instead."), "{refused:?}");
         // Wrappers expose the command they run, as they do for approval.
-        assert!(p.steer_rule_for("sudo git status").is_some());
+        assert!(p.steering_for("sudo git status", SteerTool::Bash).is_some());
         // A leading assignment applies to the command; steering matches
         // what will run, so the rule still names it.
-        assert!(p.steer_rule_for("FOO=1 git status").is_some());
-        assert!(p.steer_rule_for("GIT_PAGER=cat git log").is_some());
+        assert!(p
+            .steering_for("FOO=1 git status", SteerTool::Bash)
+            .is_some());
+        assert!(p
+            .steering_for("GIT_PAGER=cat git log", SteerTool::Bash)
+            .is_some());
         // A mention of the word is not an invocation of it.
-        assert!(p.steer_rule_for("grep -rn git .").is_none());
-        assert!(p.steer_rule_for("cat tmp/git-notes").is_none());
+        assert!(p.steering_for("grep -rn git .", SteerTool::Bash).is_none());
+        assert!(p
+            .steering_for("cat tmp/git-notes", SteerTool::Bash)
+            .is_none());
     }
 
     #[test]
@@ -724,29 +738,106 @@ mod tests {
             steer: vec![
                 SteerEntry {
                     match_str: "git status".into(),
-                    mode: MatchMode::Prefix,
+                    mode: Some(MatchMode::Prefix),
                     hint: "first".into(),
+                    tools: Vec::new(),
+                    enabled: true,
                 },
                 SteerEntry {
                     match_str: "git".into(),
-                    mode: MatchMode::Prefix,
+                    mode: Some(MatchMode::Prefix),
                     hint: "second".into(),
+                    tools: Vec::new(),
+                    enabled: true,
                 },
             ],
             ..ShellPolicyConfig::default()
         });
         assert_eq!(
-            p.steer_rule_for("git status")
-                .map(|rule| rule.hint.as_str()),
-            Some("first")
+            p.steering_for("git status", SteerTool::Bash)
+                .map(|rule| rule.rule),
+            Some("git status".to_string())
         );
+    }
+
+    fn off(match_str: &str) -> SteerEntry {
+        SteerEntry {
+            match_str: match_str.into(),
+            mode: None,
+            hint: String::new(),
+            tools: Vec::new(),
+            enabled: false,
+        }
+    }
+
+    #[test]
+    fn a_disabled_entry_turns_a_shipped_steer_rule_off() {
+        let p = defaults::resolve(&ShellPolicyConfig {
+            steer: vec![off("sleep")],
+            ..ShellPolicyConfig::default()
+        });
+        assert!(p.steering_for("sleep 30", SteerTool::Bash).is_none());
+        assert!(p.steering_for("claude -p hi", SteerTool::Bash).is_some());
+        assert!(p
+            .steering_for("cargo test | tail", SteerTool::Bash)
+            .is_some());
+    }
+
+    #[test]
+    fn a_shipped_rule_with_no_match_is_turned_off_by_its_mode() {
+        let p = defaults::resolve(&ShellPolicyConfig {
+            steer: vec![SteerEntry {
+                match_str: String::new(),
+                mode: Some(MatchMode::Redirect),
+                hint: String::new(),
+                tools: Vec::new(),
+                enabled: false,
+            }],
+            ..ShellPolicyConfig::default()
+        });
+        assert!(p
+            .steering_for("cargo build > build.log 2>&1", SteerTool::Job)
+            .is_none());
+        assert!(p.steering_for("sleep 30", SteerTool::Bash).is_some());
+    }
+
+    #[test]
+    fn an_entry_with_the_match_of_a_shipped_rule_replaces_it() {
+        let p = defaults::resolve(&ShellPolicyConfig {
+            steer: vec![SteerEntry {
+                match_str: "sleep".into(),
+                mode: Some(MatchMode::Prefix),
+                hint: "Use lofi.sleep.".into(),
+                tools: Vec::new(),
+                enabled: true,
+            }],
+            ..ShellPolicyConfig::default()
+        });
+        let refused = p.steering_for("sleep 30", SteerTool::Bash).unwrap();
+        assert_eq!(refused.rule, "sleep");
+        assert!(refused.message.contains("Use lofi.sleep."), "{refused:?}");
+        // The entry's own mode decides: a prefix rule matches inside a compound
+        // command.
+        assert!(p.steering_for("sleep 5 && make", SteerTool::Bash).is_some());
+    }
+
+    #[test]
+    fn a_disabled_configured_steer_rule_is_dropped() {
+        let mut config = steering("Use jj instead.");
+        config.steer[0].enabled = false;
+        let p = defaults::resolve(&config);
+        assert!(p.steering_for("git status", SteerTool::Bash).is_none());
     }
 
     #[test]
     fn a_leading_assignment_does_not_hide_a_wrapped_command_from_steering() {
         let p = defaults::resolve(&steering("Use jj instead."));
-        assert!(p.steer_rule_for("FOO=1 env git status").is_some());
-        assert!(p.steer_rule_for("nice FOO=1 git status").is_some());
+        assert!(p
+            .steering_for("FOO=1 env git status", SteerTool::Bash)
+            .is_some());
+        assert!(p
+            .steering_for("nice FOO=1 git status", SteerTool::Bash)
+            .is_some());
     }
 
     #[test]
@@ -770,7 +861,7 @@ mod tests {
     #[test]
     fn no_steer_rule_means_no_configured_match() {
         let p = default_policy();
-        assert!(p.steer_rule_for("git status").is_none());
+        assert!(p.steering_for("git status", SteerTool::Bash).is_none());
     }
 
     #[test]

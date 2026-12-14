@@ -72,10 +72,16 @@ impl BuiltinTools {
     /// races its decision against a manual response. A configured `[[ask]]`
     /// rule skips auto mode and shows the plain policy prompt, under the
     /// auto-mode approval deadline when one is set. Presentation and timing
-    /// policy belong to consumers of that event. With `steer` off (also used
-    /// by `jobSpawn`), a deny keeps its refusal but drops the steering
-    /// suggestion, and no steering refusal applies.
-    pub(super) async fn check_policy(&self, cmd: &str, steer: bool) -> Option<Value> {
+    /// policy belong to consumers of that event. With `steer` off, a deny keeps
+    /// its refusal but drops the steering suggestion. `tool` says which caller
+    /// asks: a steering rule names the tools it refuses for, and a deny reason
+    /// drops the suggestion to use `jobSpawn` when `jobSpawn` is the caller.
+    pub(super) async fn check_policy(
+        &self,
+        cmd: &str,
+        steer: bool,
+        tool: lofi_types::SteerTool,
+    ) -> Option<Value> {
         // Allow-all auto-passes allow and ask decisions but explicit deny
         // rules still block; deny-all is absolute and overrides even the
         // allow list.
@@ -95,13 +101,13 @@ impl BuiltinTools {
         // only what would otherwise run or prompt. The backgrounding deny
         // has no opt-out: it stays a refusal with and without steering.
         if steer && decision.action != lofi_types::PolicyAction::Deny {
-            if let Some(msg) = super::steer::refusal_for_policy(cmd, &self.session.shell_policy) {
-                return Some(self.blocked_result(cmd, &msg));
+            if let Some(steering) = self.session.shell_policy.steering_for(cmd, tool) {
+                return Some(self.blocked_result(cmd, &steering.message));
             }
         }
         match decision.action {
             lofi_types::PolicyAction::Deny => {
-                let reason = if steer {
+                let reason = if steer && tool == lofi_types::SteerTool::Bash {
                     decision.reason.as_str()
                 } else {
                     decision.reason_without_steering()
@@ -450,7 +456,10 @@ impl BuiltinTools {
             .unwrap_or(DEFAULT_BASH_TIMEOUT_MS);
         let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(true);
 
-        if let Some(blocked) = self.check_policy(&cmd, steer).await {
+        if let Some(blocked) = self
+            .check_policy(&cmd, steer, lofi_types::SteerTool::Bash)
+            .await
+        {
             return Ok(blocked);
         }
 
@@ -766,7 +775,7 @@ mod tests {
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
-            steer: Vec::new(),
+            steering: crate::policy::steer::builtin_rules(),
             wrappers: std::collections::HashMap::new(),
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
@@ -797,7 +806,7 @@ mod tests {
                 match_str: "cargo".to_string(),
                 mode: lofi_types::MatchMode::Prefix,
             }],
-            steer: Vec::new(),
+            steering: crate::policy::steer::builtin_rules(),
             wrappers: std::collections::HashMap::new(),
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
@@ -818,11 +827,17 @@ mod tests {
 
         // Steering refuses on its own authority and names its own opt-out, so
         // it is not a policy refusal the run's count should report.
-        assert!(tools.check_policy("sleep 30", true).await.is_some());
+        assert!(tools
+            .check_policy("sleep 30", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_some());
         assert_eq!(tools.session.refused.get(), 0);
         assert_eq!(tools.refused.get(), 0);
 
-        assert!(tools.check_policy("cargo --version", true).await.is_some());
+        assert!(tools
+            .check_policy("cargo --version", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_some());
         assert_eq!(tools.session.refused.get(), 1);
         assert_eq!(tools.refused.get(), 1);
     }
@@ -1104,7 +1119,10 @@ mod tests {
             .with_approval_timeout(Some(Duration::from_secs(30)))
             .with_clock(capped_clock(Duration::from_millis(50)));
 
-        let res = tools.check_policy("cp x /tmp/x", true).await.unwrap();
+        let res = tools
+            .check_policy("cp x /tmp/x", true, lofi_types::SteerTool::Bash)
+            .await
+            .unwrap();
         assert_eq!(res["status"], json!("timed_out"));
         let output = res["output"].as_str().unwrap();
         assert!(
@@ -1170,7 +1188,10 @@ mod tests {
             .with_policy_override(mode_override(lofi_types::BashApprovalMode::AskAuto))
             .with_approval_timeout(Some(Duration::from_millis(50)));
 
-        let res = tools.check_policy("cp x /tmp/x", true).await.unwrap();
+        let res = tools
+            .check_policy("cp x /tmp/x", true, lofi_types::SteerTool::Bash)
+            .await
+            .unwrap();
         assert_eq!(res["status"], json!("blocked"));
         let output = res["output"].as_str().unwrap();
         assert!(output.contains("approval timed out"));
@@ -1303,6 +1324,31 @@ mod tests {
         assert_eq!(res["ok"], json!(true), "got: {res}");
         assert_eq!(res["status"], json!("completed"));
     }
+
+    /// The refusal runs nothing; `steer: false` reports the filter's own status.
+    #[tokio::test]
+    async fn steer_false_runs_a_piped_command() {
+        let (_dir, tools) = tools_with_cancel(Arc::new(AtomicBool::new(false)));
+        let refused = tools
+            .bash(json!({ "cmd": "printf 'a\\n' | tail -1" }))
+            .await
+            .unwrap();
+        assert_eq!(refused["status"], json!("blocked"), "got: {refused}");
+        assert_eq!(refused["ok"], json!(false), "got: {refused}");
+        assert!(
+            refused["output"]
+                .as_str()
+                .unwrap()
+                .contains("Output is already capped"),
+            "got: {refused}"
+        );
+        let ran = tools
+            .bash(json!({ "cmd": "printf 'a\\n' | tail -1", "steer": false }))
+            .await
+            .unwrap();
+        assert_eq!(ran["status"], json!("completed"), "got: {ran}");
+        assert_eq!(ran["output"], json!("a\n"), "got: {ran}");
+    }
     fn tools_for_policy(
         config: &lofi_types::ShellPolicyConfig,
         confirm: Option<crate::ConfirmFn>,
@@ -1347,9 +1393,16 @@ mod tests {
             tools.with_policy_override(mode_override(lofi_types::BashApprovalMode::AllowAll));
         // Unmatched commands fail closed to ask; allow-all passes them
         // without prompting.
-        assert!(tools.check_policy("echo clean", true).await.is_none());
+        assert!(tools
+            .check_policy("echo clean", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_none());
         let res = tools
-            .check_policy("curl https://example.com", true)
+            .check_policy(
+                "curl https://example.com",
+                true,
+                lofi_types::SteerTool::Bash,
+            )
             .await
             .unwrap();
         assert_eq!(res["status"], json!("blocked"));
@@ -1364,7 +1417,10 @@ mod tests {
         let (_dir, tools) = tools_for_policy(&config, None, None);
         let tools =
             tools.with_policy_override(mode_override(lofi_types::BashApprovalMode::DenyAll));
-        let res = tools.check_policy("echo hi", true).await.unwrap();
+        let res = tools
+            .check_policy("echo hi", true, lofi_types::SteerTool::Bash)
+            .await
+            .unwrap();
         assert_eq!(res["status"], json!("blocked"));
     }
 
@@ -1391,7 +1447,10 @@ mod tests {
         );
         let tools =
             tools.with_policy_override(mode_override(lofi_types::BashApprovalMode::AskManual));
-        assert!(tools.check_policy("special-cmd", true).await.is_none());
+        assert!(tools
+            .check_policy("special-cmd", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_none());
         assert!(!auto_called.load(Ordering::Relaxed));
     }
 
@@ -1405,7 +1464,10 @@ mod tests {
         );
         let tools =
             tools.with_policy_override(mode_override(lofi_types::BashApprovalMode::AskAuto));
-        assert!(tools.check_policy("special-cmd", true).await.is_none());
+        assert!(tools
+            .check_policy("special-cmd", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_none());
     }
 
     #[tokio::test]
@@ -1426,7 +1488,10 @@ mod tests {
         let tools =
             tools.with_policy_override(mode_override(lofi_types::BashApprovalMode::AskAuto));
         // Auto allowed it; the manual prompt answer (false) must not win.
-        assert!(tools.check_policy("special-cmd", true).await.is_none());
+        assert!(tools
+            .check_policy("special-cmd", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_none());
     }
 
     fn allow(reason: &str) -> crate::AutoModeOutcome {
@@ -1493,7 +1558,7 @@ mod tests {
             .with_approval_timeout(Some(Duration::from_secs(5)));
 
         assert!(tools
-            .check_policy("git push origin main", true)
+            .check_policy("git push origin main", true, lofi_types::SteerTool::Bash)
             .await
             .is_none());
         assert!(
@@ -1523,7 +1588,7 @@ mod tests {
             .with_approval_timeout(Some(Duration::from_millis(50)));
 
         let res = tools
-            .check_policy("git push origin main", true)
+            .check_policy("git push origin main", true, lofi_types::SteerTool::Bash)
             .await
             .unwrap();
         assert_eq!(res["status"], json!("blocked"));
@@ -1560,7 +1625,10 @@ mod tests {
         let tools =
             tools.with_policy_override(mode_override(lofi_types::BashApprovalMode::AskAuto));
 
-        assert!(tools.check_policy("special-cmd", true).await.is_none());
+        assert!(tools
+            .check_policy("special-cmd", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_none());
         assert!(auto_called.load(Ordering::Relaxed));
     }
 
@@ -1577,7 +1645,10 @@ mod tests {
             .with_policy_override(mode_override(lofi_types::BashApprovalMode::AskManual))
             .with_approval_timeout(Some(Duration::from_secs(5)));
 
-        assert!(tools.check_policy("special-cmd", true).await.is_none());
+        assert!(tools
+            .check_policy("special-cmd", true, lofi_types::SteerTool::Bash)
+            .await
+            .is_none());
         let prompt_deny_at = seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

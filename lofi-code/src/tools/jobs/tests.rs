@@ -1029,21 +1029,30 @@ async fn job_type_rejects_a_non_tty_job() {
 }
 
 #[tokio::test]
-async fn job_spawn_refuses_backgrounding_without_a_suggestion() {
-    // Steering is a bash tool behavior: a job runs its command plain, so a
-    // plain sleep spawns, and bare `&` stays denied with the jobSpawn
-    // suggestion dropped instead of shown to the caller of jobSpawn itself.
+async fn job_spawn_takes_the_steering_that_applies_to_a_job() {
+    // A job that sleeps gets no steering: the `lofi.sleep` hint is for a
+    // foreground call. A backgrounding deny drops its jobSpawn suggestion.
     let cancel = Arc::new(AtomicBool::new(false));
     let (_dir, tools) = tools_with_cancel(cancel);
     let plain = tools
         .job_spawn(json!({ "cmd": "sleep 30", "notify": false }))
         .await
         .unwrap();
-    assert_eq!(plain["ok"], json!(true));
+    assert_eq!(plain["ok"], json!(true), "got: {plain}");
     tools
         .job_kill(json!({ "id": plain["id"].as_str().unwrap() }))
         .await
         .unwrap();
+    let steered = tools
+        .job_spawn(json!({ "cmd": "claude -p hi", "notify": false }))
+        .await
+        .unwrap();
+    assert_eq!(steered["status"], json!("blocked"), "got: {steered}");
+    let steered_text = steered["output"].as_str().unwrap();
+    assert!(
+        steered_text.contains("lofi.subagent"),
+        "got: {steered_text}"
+    );
     let blocked = tools
         .job_spawn(json!({ "cmd": "sleep 0.1 &", "notify": false }))
         .await
@@ -1053,6 +1062,62 @@ async fn job_spawn_refuses_backgrounding_without_a_suggestion() {
     let output = blocked["output"].as_str().unwrap();
     assert!(output.contains("bare & is not allowed"), "output: {output}");
     assert!(!output.contains("jobSpawn"), "output: {output}");
+}
+
+#[tokio::test]
+async fn job_spawn_refuses_a_redirect_nothing_reads() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (_dir, tools) = tools_with_cancel(cancel);
+    let refused = tools
+        .job_spawn(json!({ "cmd": "printf x > out.log", "notify": false }))
+        .await
+        .unwrap();
+    assert_eq!(refused["status"], json!("blocked"), "got: {refused}");
+    let output = refused["output"].as_str().unwrap();
+    assert!(
+        output.contains("redirects its output to a file"),
+        "output: {output}"
+    );
+    assert!(output.contains("lofi.jobRead"), "output: {output}");
+    // The command reads the file it wrote.
+    let read = tools
+        .job_spawn(json!({ "cmd": "printf x > out.log; cat out.log", "notify": false }))
+        .await
+        .unwrap();
+    assert_eq!(read["ok"], json!(true), "got: {read}");
+    tools
+        .job_kill(json!({ "id": read["id"].as_str().unwrap() }))
+        .await
+        .unwrap();
+    let opted_out = tools
+        .job_spawn(json!({ "cmd": "printf x > kept.log", "steer": false, "notify": false }))
+        .await
+        .unwrap();
+    assert_eq!(opted_out["ok"], json!(true), "got: {opted_out}");
+    tools
+        .job_kill(json!({ "id": opted_out["id"].as_str().unwrap() }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn job_spawn_refuses_a_pipeline_ending_in_an_output_filter() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (_dir, tools) = tools_with_cancel(cancel);
+    let refused = tools
+        .job_spawn(json!({ "cmd": "printf x | tail -1", "notify": false }))
+        .await
+        .unwrap();
+    assert_eq!(refused["status"], json!("blocked"), "got: {refused}");
+    let ran = tools
+        .job_spawn(json!({ "cmd": "printf x | tail -1", "steer": false, "notify": false }))
+        .await
+        .unwrap();
+    assert_eq!(ran["ok"], json!(true), "got: {ran}");
+    tools
+        .job_kill(json!({ "id": ran["id"].as_str().unwrap() }))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

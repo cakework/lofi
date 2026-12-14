@@ -472,7 +472,7 @@ const killedStatus = await lofi.jobStatus({ id: second.id });
 const killedAgain = await lofi.jobKill({ id: second.id, reason: "idempotent marker" });
 const timed = await lofi.jobSpawn({ cmd: "sleep 60", timeoutMs: 20, notify: false });
 const failed = await lofi.jobSpawn({ cmd: "printf failed-job-marker; exit 23", notify: false });
-const large = await lofi.jobSpawn({ cmd: "yes x | head -c 70000", notify: false });
+const large = await lofi.jobSpawn({ cmd: "yes x | head -c 70000", steer: false, notify: false });
 await lofi.bash({ cmd: "sleep 0.2", steer: false });
 const timedStatus = await lofi.jobStatus({ id: timed.id });
 const failedStatus = await lofi.jobStatus({ id: failed.id });

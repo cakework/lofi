@@ -489,6 +489,14 @@ hint = \"Use jj instead: jj status, jj diff -s, jj commit.\"\n",
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("steer: git"), "stdout={stdout}");
 
+    let builtin = fixture.output(&["policy", "explain", "sleep 5"]);
+    assert!(builtin.status.success());
+    assert!(
+        String::from_utf8_lossy(&builtin.stdout).contains("steer: sleep"),
+        "stdout={}",
+        String::from_utf8_lossy(&builtin.stdout)
+    );
+
     // A rule names a program, not a word anywhere in the command.
     let plain = fixture.output(&["policy", "explain", "grep -rn git ."]);
     assert!(plain.status.success());
@@ -496,6 +504,38 @@ hint = \"Use jj instead: jj status, jj diff -s, jj commit.\"\n",
         !String::from_utf8_lossy(&plain.stdout).contains("steer:"),
         "stdout={}",
         String::from_utf8_lossy(&plain.stdout)
+    );
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn a_steer_entry_turns_a_builtin_rule_off() {
+    let server = MockServer::start(Vec::new());
+    let fixture = Fixture::new(&server);
+    std::fs::write(
+        fixture.config.parent().unwrap().join("policy.toml"),
+        "[[steer]]\nmatch = \"sleep\"\nenabled = false\n",
+    )
+    .unwrap();
+
+    let sleep = fixture.output(&["policy", "explain", "sleep 5"]);
+    assert!(
+        sleep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sleep.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&sleep.stdout).contains("steer:"),
+        "stdout={}",
+        String::from_utf8_lossy(&sleep.stdout)
+    );
+
+    let cli = fixture.output(&["policy", "explain", "claude -p hi"]);
+    assert!(cli.status.success());
+    assert!(
+        String::from_utf8_lossy(&cli.stdout).contains("steer: claude"),
+        "stdout={}",
+        String::from_utf8_lossy(&cli.stdout)
     );
     assert_eq!(server.request_count(), 0);
 }

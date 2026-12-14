@@ -145,15 +145,16 @@ Run a shell command with `sh -c`, cwd pinned to the workspace root. Stdout and s
 - Each pipe stream (stdout, stderr) is capped at 8 MiB during capture. Merged output is tail-truncated to `[truncate] max_lines` / `max_bytes` (defaults: 2000 lines, 50 KiB); when truncated, full output is saved under `lofi.tmpDir` and the notice prints its path for `lofi.read`.
 - Child env is stripped to a minimal baseline; user-approved env vars are passed through and their values are replaced with `[redacted]` in output.
 
-**Steering (bash only):**
-- Configured `[[steer]]` rules in `policy.toml` run first and match anywhere in the command after stripping leading `NAME=value` words (replacing matching built-ins). `deny` rules always win over steering.
-- Built-in leading-command steering refuses standalone `sleep` (suggests `lofi.sleep`, `notifyAt`, or `notifyEvery`) and `claude`/`codex` CLIs (suggests `lofi.subagent`). Leading `NAME=value` words and argv wrappers (`env`, `sudo`, `nice`, ...) are unwrapped, but not shell wrappers (`sh -c '...'`).
+**Steering (bash and jobSpawn):**
+- Configured `[[steer]]` rules in `policy.toml` and the rules lofi ships form one ordered list: the configured table first, then the shipped rules, and the first match decides. A rule is known by its `match`, or by its `mode` when it has no `match`. The shipped rules are `sleep` (`mode = "whole"`), `claude` and `codex` (`prefix`), `head`, `tail`, `grep`, and `sed -n` (`pipe`), and a `redirect` rule that refuses a job writing to a file nothing else reads. `whole` matches a line that is one invocation of `match`, `pipe` matches a pipeline whose last stage starts with `match`, and `redirect` takes no `match`; these three modes work in `[[steer]]` rules only. An entry with the `match` of a shipped rule replaces it, and `enabled = false` on an entry with that `match` turns it off. A rule names the calls it refuses in `tools` (`["bash"]`, `["jobSpawn"]`, or both when the list is absent). `deny` rules always win over steering.
+- Built-in leading-command steering refuses the `claude` and `codex` CLIs for both tools (suggests `lofi.subagent`), and a standalone `sleep` for `lofi.bash` alone (suggests `lofi.sleep`, `notifyAt`, or `notifyEvery`); a job may sleep. Leading `NAME=value` words and argv wrappers (`env`, `sudo`, `nice`, ...) are unwrapped, but not shell wrappers (`sh -c '...'`).
+- A pipeline that ends in `head`, `tail`, `grep`, or `sed -n` is refused: the result would carry the filter's status instead of the command's, and `output` is already capped. Run the command unpiped and filter `output` in the script, or pass `steer: false`.
 - Unconditional backgrounding refusal (no opt-out): bare `&`, `nohup`, `setsid`, and `disown` are always refused. `steer: false` drops the `jobSpawn` suggestion but keeps the refusal.
-- `steer: false` disables steering only; configured policy rules still apply. `jobSpawn` skips steering but keeps the backgrounding refusals.
+- `steer: false` disables steering only; configured policy rules still apply. `jobSpawn` takes the same steering and drops the `jobSpawn` suggestion from a deny reason, since the caller already asked for a job.
 
-## lofi.jobSpawn({ cmd, tty?, cols?, rows?, idleMs?, timeoutMs?, notify?, notifyIntervalMs? })
+## lofi.jobSpawn({ cmd, steer?, tty?, cols?, rows?, idleMs?, timeoutMs?, notify?, notifyIntervalMs? })
 
-Start a background shell command without blocking the current turn. Runs `sh -c` from the workspace root in its own process group with the same shell policy (no steering; still refuses `&`, `nohup`, `setsid`, `disown`), stripped env, and output redaction as `lofi.bash`. Returns immediately.
+Start a background shell command without blocking the current turn. Runs `sh -c` from the workspace root in its own process group with the same shell policy, steering, stripped env, and output redaction as `lofi.bash`. Returns immediately.
 
 Use the default completion notification instead of polling to wait for a background job to finish: the notice arrives as a new user message once your turn ends, so end the turn rather than sleep or poll. Inspect state and output with `jobStatus` and `jobRead`.
 
@@ -163,8 +164,11 @@ Use the default completion notification instead of polling to wait for a backgro
 - `cols`, `rows` (number, optional, defaults `120`, `40`) — PTY dimensions, clamped to `1–1000` (`tty: true` only).
 - `idleMs` (number, optional) — output-idle threshold (floor `500` ms; defaults to `15000` for tty jobs, disabled for non-tty). Marks the job `idle` and queues one idle notice after output stops changing for `idleMs`.
 - `timeoutMs` (number, optional, no default; `0` is rejected) — kill deadline in ms. Outlives the spawning `exec` (`exec({ timeoutMs })` does not kill it). On timeout, kills the process group and ends as `"timed_out"`.
+- `steer` (boolean, optional, default `true`) — pass `false` to disable steering refusals for this job (backgrounding refusals still apply).
 - `notify` (boolean, optional, default `true`) — master switch for terminal, idle, and periodic notices (`false` silences all).
 - `notifyIntervalMs` (number, optional, floor `5000`) — enables periodic progress pings and implies `notify: true`.
+
+A job that redirects its output to a file is refused. Read the output with `jobRead` instead. Pass `steer: false` to write the file anyway. This rule covers jobs only, and a job that sleeps is not steered.
 
 **Limits:** subagents can run at most 16 concurrent jobs. Sessions retain at most 64 terminal jobs; exceeding 64 evicts the oldest terminal entry and deletes its log file.
 

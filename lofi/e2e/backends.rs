@@ -266,7 +266,7 @@ fn fake_claude_code(text: &str) -> &'static str {
     match text {
         "shell" => r#"return await lofi.bash({cmd:"touch denied-marker",timeoutMs:1000})"#,
         "cancel" => "while (true) {}",
-        "job" => r#"return await lofi.jobSpawn({cmd:"sleep 1",timeoutMs:3000})"#,
+        "job" => r#"return await lofi.jobSpawn({cmd:"sleep 1",steer:false,timeoutMs:3000})"#,
         "slow tool" => r#"await lofi.sleep(1); return "slept""#,
         "subagent" => {
             r#"const out = await lofi.subagent({prompt:"child task",timeoutMs:5000}); await lofi.write({path:"subagent-result",text:JSON.stringify(out)}); return out"#
