@@ -1064,9 +1064,16 @@ async fn tty_job_queues_one_idle_notice() {
         .await
         .unwrap();
     let id = spawned["id"].as_str().unwrap().to_owned();
-    // One idle window plus a little scheduling slack.
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    let notices = tools.session.jobs.take_notices();
+    // The idle window starts at the last output, not at spawn.
+    wait_for_log(&tools, &id, "Name?").await;
+    let deadline = Instant::now() + Duration::from_millis(900);
+    let notices = loop {
+        let notices = tools.session.jobs.take_notices();
+        if !notices.is_empty() || Instant::now() >= deadline {
+            break notices;
+        }
+        tokio::time::sleep(JOB_POLL_INTERVAL).await;
+    };
     let idle = notices.iter().find(|n| n.text.contains("idle"));
     assert!(idle.is_some(), "notices: {notices:?}");
     assert!(idle.unwrap().text.contains("Name?"), "notices: {notices:?}");

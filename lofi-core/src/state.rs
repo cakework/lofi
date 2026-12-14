@@ -766,7 +766,10 @@ mod tests {
     #[test]
     fn paths_under_xdg_state_home() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
+        std::env::remove_var("LOFI_STATE_HOME");
         let tmp = std::env::temp_dir().join("lofi_state_test_paths");
+        let _xdg = crate::test_env::capture_env("XDG_STATE_HOME");
         std::env::set_var("XDG_STATE_HOME", &tmp);
 
         let sd = state_dir().unwrap();
@@ -776,14 +779,14 @@ mod tests {
         let dc = discovery_cache_path().unwrap();
         assert!(dc.ends_with("lofi/discovery.json"));
         assert!(dc.starts_with(&tmp));
-
-        std::env::remove_var("XDG_STATE_HOME");
     }
 
     #[test]
     fn lofi_state_home_overrides_xdg() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp = std::env::temp_dir().join("lofi_state_test_lofi_override");
+        let _xdg = crate::test_env::capture_env("XDG_STATE_HOME");
         std::env::set_var("XDG_STATE_HOME", "/this/should/not/be/used");
         std::env::set_var("LOFI_STATE_HOME", &tmp);
 
@@ -792,14 +795,12 @@ mod tests {
 
         let dc = discovery_cache_path().unwrap();
         assert_eq!(dc, tmp.join("lofi").join("discovery.json"));
-
-        std::env::remove_var("LOFI_STATE_HOME");
-        std::env::remove_var("XDG_STATE_HOME");
     }
 
     #[test]
     fn workspace_memory_is_workspace_scoped() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp =
             std::env::temp_dir().join(format!("lofi_state_test_memory_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -820,13 +821,13 @@ mod tests {
         let other = WorkspaceMemory::open(Path::new("/ws/other")).unwrap();
         assert_ne!(other.path(), path);
 
-        std::env::remove_var("LOFI_STATE_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn workspace_memory_open_creates_nothing() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_memory_lazy_{}",
             std::process::id()
@@ -843,7 +844,6 @@ mod tests {
             "resolving the memory path must not create the state directory"
         );
 
-        std::env::remove_var("LOFI_STATE_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1103,6 +1103,7 @@ mod tests {
     #[test]
     fn grants_remember_across_restarts_and_stay_workspace_scoped() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp =
             std::env::temp_dir().join(format!("lofi_state_test_approved_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1187,13 +1188,13 @@ mod tests {
             PathBuf::from("/data/dir")
         );
 
-        std::env::remove_var("LOFI_STATE_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn version_one_dirs_load_as_write_grants() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_approved_v1_{}",
             std::process::id()
@@ -1220,13 +1221,13 @@ mod tests {
             .unwrap()
             .contains(r#""version":1"#));
 
-        std::env::remove_var("LOFI_STATE_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn approved_roots_survive_a_corrupt_file() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_approved_corrupt_{}",
             std::process::id()
@@ -1255,13 +1256,13 @@ mod tests {
             })
         );
 
-        std::env::remove_var("LOFI_STATE_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn remember_aborts_when_the_existing_list_cannot_be_read() {
         let _env = super::lock_state_env();
+        let _home = crate::test_env::capture_env("LOFI_STATE_HOME");
         let tmp = std::env::temp_dir().join(format!(
             "lofi_state_test_approved_unreadable_{}",
             std::process::id()
@@ -1283,7 +1284,6 @@ mod tests {
             .is_err());
         assert!(path.is_dir());
 
-        std::env::remove_var("LOFI_STATE_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

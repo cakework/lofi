@@ -595,8 +595,12 @@ fn noul_answer(p: f64) -> lofi_types::DecisionAnswer {
 
 /// Gate tests append to the evaluation log. Redirect the state dir so
 /// fake commands never reach the real log, holding the shared env lock
-/// for the whole test.
-struct GateStateDir(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+/// for the whole test. The dir is unique, because a fixed path is shared by
+/// every copy of this test binary running on the host.
+struct GateStateDir(
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+    #[allow(dead_code)] tempfile::TempDir,
+);
 
 impl Drop for GateStateDir {
     fn drop(&mut self) {
@@ -604,12 +608,11 @@ impl Drop for GateStateDir {
     }
 }
 
-fn gate_state_dir(name: &str) -> GateStateDir {
+fn gate_state_dir() -> GateStateDir {
     let guard = crate::state::lock_state_env();
-    let dir = std::env::temp_dir().join(format!("lofi-gate-state-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::env::set_var("LOFI_STATE_HOME", &dir);
-    GateStateDir(guard)
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("LOFI_STATE_HOME", dir.path());
+    GateStateDir(guard, dir)
 }
 
 fn decision_gate(
@@ -632,7 +635,7 @@ fn decision_gate(
 
 #[tokio::test]
 async fn the_decision_gate_allows_a_safe_command() {
-    let _state = gate_state_dir("allows");
+    let _state = gate_state_dir();
     let mut answers = std::collections::BTreeMap::new();
     answers.insert(
         "scope".to_string(),
@@ -658,7 +661,7 @@ async fn the_decision_gate_allows_a_safe_command() {
 
 #[tokio::test]
 async fn the_decision_gate_appends_its_evaluation_to_the_log() {
-    let _state = gate_state_dir("log");
+    let _state = gate_state_dir();
     let mut answers = std::collections::BTreeMap::new();
     answers.insert(
         "scope".to_string(),
@@ -689,7 +692,7 @@ async fn the_decision_gate_appends_its_evaluation_to_the_log() {
 
 #[tokio::test]
 async fn the_decision_gate_files_its_record_under_the_live_session() {
-    let _state = gate_state_dir("session");
+    let _state = gate_state_dir();
     let registry = super::super::SubagentRegistry::default();
     registry.set_parent_session("20260101_abcd");
     let mut answers = std::collections::BTreeMap::new();
@@ -725,7 +728,7 @@ async fn the_decision_gate_files_its_record_under_the_live_session() {
 
 #[tokio::test]
 async fn the_decision_gate_asks_on_a_destructive_command() {
-    let _state = gate_state_dir("asks");
+    let _state = gate_state_dir();
     let mut answers = std::collections::BTreeMap::new();
     answers.insert(
         "scope".to_string(),
@@ -751,7 +754,7 @@ async fn the_decision_gate_asks_on_a_destructive_command() {
 
 #[tokio::test]
 async fn the_decision_gate_honors_configured_thresholds() {
-    let _state = gate_state_dir("thresholds");
+    let _state = gate_state_dir();
     // A command the model half-knows: below the calibrated known bar it
     // asks, above it the gate judges the rest of the answers.
     let answers = || {

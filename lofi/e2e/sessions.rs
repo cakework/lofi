@@ -45,6 +45,7 @@ fn completion_keeps_its_owner_across_later_execs() {
     tui.wait_for("completed", WAIT);
     job.disarm();
 
+    fixture.wait_for_event_count("job_finished", 1);
     let events = fixture.events();
     let started = job_events(&events, "job_started");
     let finished = job_events(&events, "job_finished");
@@ -90,14 +91,18 @@ fn rollback_away_then_back_does_not_report_completed_job_as_stale() {
 
     // First rollback: drop to before JobStarted. The completed job leaves the
     // registry even though kill() sees a terminal state and reports no kill.
+    // The answer lands before the app clears its run state, and a tree pick
+    // made during a run is refused.
+    tui.wait_idle(WAIT);
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
-    // The tree hydrates asynchronously; give the visible window time to
-    // resolve labels before navigating.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    tui.wait_tree_hydrated();
     tui.send(b"\x1b[A\x1b[A\x1b[A\x1b[A\r");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The picker closing proves only that Enter arrived. The abandoned answer
+    // leaving the screen proves the rollback landed.
+    tui.wait_gone("Roll back to a turn", WAIT);
+    tui.wait_gone("second answer after job", WAIT);
 
     // Second rollback: forward to "first answer settled", between JobStarted
     // and JobFinished. The finish marker is now on the abandoned branch, but
@@ -106,13 +111,16 @@ fn rollback_away_then_back_does_not_report_completed_job_as_stale() {
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    tui.wait_tree_hydrated();
     // The JobFinished marker between turns breaks the tree's forward chain,
     // so after the first rollback only "spawn a short job" and "first answer
     // settled" remain. "first answer settled" is the last row and already
     // selected; Enter restores the point between JobStarted and JobFinished.
     tui.send(b"\r");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The first rollback dropped this answer, so its return proves the
+    // second rollback landed.
+    tui.wait_gone("Roll back to a turn", WAIT);
+    tui.wait_for_screen("first answer settled", WAIT);
 
     // A stale notice would ride the next prompt rather than start a run here.
     // Selecting a branch starts nothing: the request log stays at three turns.
@@ -160,12 +168,19 @@ fn rollback_without_jobs_produces_no_stale_notification() {
     tui.submit("second prompt");
     tui.wait_for("second answer done", WAIT);
 
+    // The answer lands before the app clears its run state, and a tree pick
+    // made during a run is refused.
+    tui.wait_idle(WAIT);
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
     tui.wait_for("first prompt", WAIT);
+    tui.wait_tree_hydrated();
     tui.send(b"\x1b[A\r");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The picker closing proves only that Enter arrived. The abandoned answer
+    // leaving the screen proves the rollback landed.
+    tui.wait_gone("Roll back to a turn", WAIT);
+    tui.wait_gone("second answer done", WAIT);
 
     tui.submit("post rollback prompt");
     tui.wait_for("post-rollback answer", WAIT);
@@ -198,18 +213,26 @@ fn branch_switch_retains_then_releases_owned_job() {
     let pid = job.pid();
     assert!(process_is_alive(pid));
 
+    // The answer lands before the app clears its run state, and a tree pick
+    // made during a run is refused.
+    tui.wait_idle(WAIT);
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
     tui.wait_for("sleep 60", WAIT);
+    tui.wait_tree_hydrated();
     tui.send(b"\x1b[A\r");
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    // The picker closing proves only that Enter arrived. The abandoned answer
+    // leaving the screen proves the rollback landed.
+    tui.wait_gone("Roll back to a turn", WAIT);
+    tui.wait_gone("branch scenario settled", WAIT);
     assert!(process_is_alive(pid));
 
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
     tui.wait_for("sleep 60", WAIT);
+    tui.wait_tree_hydrated();
     for _ in 0..8 {
         tui.send(b"\x1b[A");
     }
@@ -221,6 +244,7 @@ fn branch_switch_retains_then_releases_owned_job() {
     tui.clear_output();
     tui.submit("/jobs");
     tui.wait_for("no jobs", WAIT);
+    fixture.wait_for_event_count("job_finished", 1);
     let events = fixture.events();
     assert_eq!(server.request_count(), 3);
     assert_eq!(job_events(&events, "job_started").len(), 1);
@@ -354,12 +378,18 @@ fn tree_rollback_excludes_future_turns_and_preserves_the_old_branch() {
     tui.submit("rollback second prompt");
     tui.wait_for("rollback second answer", WAIT);
 
+    // The answer lands before the app clears its run state, and a tree pick
+    // made during a run is refused.
+    tui.wait_idle(WAIT);
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.wait_tree_hydrated();
     tui.send(b"\x1b[A\r");
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The picker closing proves only that Enter arrived. The abandoned answer
+    // leaving the screen proves the rollback landed.
+    tui.wait_gone("Roll back to a turn", WAIT);
+    tui.wait_gone("rollback second answer", WAIT);
     tui.send(b"\x15");
     tui.submit("rollback replacement prompt");
     tui.wait_for("rollback branch answer", WAIT);
@@ -430,13 +460,19 @@ fn tree_rollback_after_compacted_failure_keeps_retained_context() {
     tui.submit("tree compact n+9 prompt");
     tui.wait_for("tree compact n+9 answer", WAIT);
 
+    // The answer lands before the app clears its run state, and a tree pick
+    // made during a run is refused.
+    tui.wait_idle(WAIT);
     tui.clear_output();
     tui.submit("/tree");
     tui.wait_for("Roll back to a turn", WAIT);
     tui.wait_for("tree compact n+8 prompt", WAIT);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.wait_tree_hydrated();
     tui.send(b"\x1b[A\x1b[A\x1b[A\r");
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The picker closing proves only that Enter arrived. The abandoned answer
+    // leaving the screen proves the rollback landed.
+    tui.wait_gone("Roll back to a turn", WAIT);
+    tui.wait_gone("tree compact n+9 answer", WAIT);
     tui.send(b"\r");
     tui.wait_for("tree compact rollback answer", WAIT);
 
@@ -497,15 +533,13 @@ fn resuming_a_large_transcript_releases_replay_memory() {
         seed.submit(&format!("large transcript prompt {n}"));
         seed.wait_for(&format!("RESUMED_MARKER_{n}"), WAIT);
     }
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let settled = seed.resident_kib();
+    let settled = seed.wait_resident_settled();
     seed.submit("/quit");
     seed.wait_exit();
 
     let mut tui = fixture.spawn(&["--continue"]);
     tui.wait_for(&format!("RESUMED_MARKER_{}", turns - 1), WAIT);
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let resumed = tui.resident_kib();
+    let resumed = tui.wait_resident_settled();
 
     // The settled process holds the conversation history the next request
     // needs; a resumed process must not exceed that state materially.
@@ -678,8 +712,7 @@ fn five_hundred_mebibyte_transcript_stays_below_memory_limit() {
     // request would be rejected. The turn raises context pressure instead,
     // and compaction cannot free the answer itself.
     tui.wait_for("exceeded the hard cap", WAIT);
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    let turn_rss = tui.resident_kib();
+    let turn_rss = tui.wait_resident_settled();
     let turn_peak = tui.peak_resident_kib();
 
     assert!(

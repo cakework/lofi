@@ -2283,16 +2283,7 @@ impl Tui {
     /// then compare against startup and never fail.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     pub fn reset_peak_resident(&self) {
-        let mut previous = self.resident_kib();
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
-            thread::sleep(Duration::from_millis(100));
-            let resident = self.resident_kib();
-            if resident.abs_diff(previous) <= 256 {
-                break;
-            }
-            previous = resident;
-        }
+        self.wait_resident_settled();
         let path = format!("/proc/{}/clear_refs", self.child.id());
         let reset = std::fs::OpenOptions::new()
             .write(true)
@@ -2304,6 +2295,23 @@ impl Tui {
             reset.is_ok() && peak <= resident + 1024,
             "clear_refs {path} did not reset the peak: reset={reset:?}, resident={resident} KiB, peak={peak} KiB"
         );
+    }
+
+    /// Return the resident size once it stops moving. A screen marker only
+    /// says the answer drew, not that the work behind it released its memory.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub fn wait_resident_settled(&self) -> u64 {
+        let mut previous = self.resident_kib();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(100));
+            let resident = self.resident_kib();
+            if resident.abs_diff(previous) <= 256 {
+                return resident;
+            }
+            previous = resident;
+        }
+        previous
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -2476,6 +2484,12 @@ impl Tui {
             "timed out waiting for {needle:?} to leave the screen; screen:\n{}",
             self.screen_text()
         );
+    }
+
+    /// Wait until every visible /tree row shows its label. The rows load
+    /// before their labels, and a pick on a row still loading is refused.
+    pub fn wait_tree_hydrated(&self) {
+        self.wait_gone("loading\u{2026}", WAIT);
     }
 
     pub fn wait_for_scrollback(&mut self, needle: &str, timeout: Duration) {

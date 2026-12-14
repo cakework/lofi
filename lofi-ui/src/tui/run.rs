@@ -89,6 +89,40 @@ pub(crate) async fn settle_run_for_quit(run: RunHandle, timeout: Duration) -> bo
     aborted_by_deadline
 }
 
+/// Settle the live run and save what was typed but never sent. Returns the
+/// error the exit reports, if any.
+pub(super) async fn finish_quit(
+    app: &mut App,
+    current_run: &mut Option<RunHandle>,
+) -> Option<String> {
+    let mut error = None;
+    if let Some(r) = current_run.take() {
+        // The worker creates a new session itself, and the loop adopts that
+        // cursor only when it reads a run event. A quit that comes first
+        // would save the queued prompts to a second, newer session, which
+        // `--continue` then opens without the prompt the run recorded.
+        let run_cursor = Arc::clone(&r.session_cursor);
+        // A turn that never answered a cancel has no flush in
+        // progress; waiting the full budget only delays the exit.
+        let budget = if app.cancel_unacknowledged() {
+            ABANDON_FLUSH_TIMEOUT
+        } else {
+            QUIT_FLUSH_TIMEOUT
+        };
+        if settle_run_for_quit(r, budget).await {
+            error = Some("quit: run aborted before its final transcript write".to_string());
+        }
+        attach_run_cursor(app, &run_cursor);
+    }
+    // Record subagent spend that settled after the last turn flush;
+    // the registry is dropped with the process after this.
+    app.record_subagent_spend();
+    // Queued prompts were never sent; quit must not silently drop
+    // typed input.
+    persist_unsent_prompts(app);
+    error
+}
+
 /// Settle a run whose task ended but whose channel did not.
 ///
 /// The loop waits for the event channel to close before it settles a run. A
@@ -119,12 +153,14 @@ pub(crate) struct RunHandle {
     pub(crate) user_shell: Option<(String, bool)>,
 }
 
-pub(crate) fn attach_run_cursor(app: &mut App, run: &RunHandle) {
+pub(crate) fn attach_run_cursor(
+    app: &mut App,
+    run_cursor: &std::sync::Mutex<Option<store::SessionCursor>>,
+) {
     if app.session.cursor.is_some() {
         return;
     }
-    let cursor = run
-        .session_cursor
+    let cursor = run_cursor
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
@@ -487,7 +523,7 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                         active.event_at = Instant::now();
                     }
                     if let Some(run) = current_run.as_ref() {
-                        attach_run_cursor(&mut app, run);
+                        attach_run_cursor(&mut app, &run.session_cursor);
                     }
                     let batch_settled = drain_run_batch(&mut app, e, || {
                         current_run
@@ -518,7 +554,7 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                 } else {
                     stream_redraw_deadline = None;
                     if let Some(r) = current_run.take() {
-                        attach_run_cursor(&mut app, &r);
+                        attach_run_cursor(&mut app, &r.session_cursor);
                         let was_user_shell = r.user_shell.is_some();
                         if let Err(error) = r.handle.await {
                             let text = format!("run task failed: {error}");
@@ -969,25 +1005,9 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
         }
 
         if app.should_quit {
-            if let Some(r) = current_run.take() {
-                // A turn that never answered a cancel has no flush in
-                // progress; waiting the full budget only delays the exit.
-                let budget = if app.cancel_unacknowledged() {
-                    ABANDON_FLUSH_TIMEOUT
-                } else {
-                    QUIT_FLUSH_TIMEOUT
-                };
-                if settle_run_for_quit(r, budget).await {
-                    last_err =
-                        Some("quit: run aborted before its final transcript write".to_string());
-                }
+            if let Some(error) = finish_quit(&mut app, &mut current_run).await {
+                last_err = Some(error);
             }
-            // Record subagent spend that settled after the last turn flush;
-            // the registry is dropped with the process after this.
-            app.record_subagent_spend();
-            // Queued prompts were never sent; quit must not silently drop
-            // typed input.
-            persist_unsent_prompts(&mut app);
             break;
         }
     }
