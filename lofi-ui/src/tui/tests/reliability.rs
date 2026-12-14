@@ -277,6 +277,50 @@ async fn a_finished_run_settles_even_when_a_sender_outlives_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_quit_before_any_run_event_keeps_queued_prompts_in_the_run_session() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let sessions = root.path().join("sessions");
+            let agent: lofi_core::backend::BackendRef =
+                std::sync::Arc::new(panicking_agent(root.path()));
+            let mut a = app();
+            a.session.sink = Some(lofi_core::session::sink::SessionSink::with_store(
+                store::SessionStore::new(sessions.clone()),
+                root.path(),
+                None,
+            ));
+            a.session.cwd = root.path().to_path_buf();
+            let mut run = None;
+
+            spawn_prompt(
+                &mut a,
+                Some(&agent),
+                &mut run,
+                "first prompt marker".into(),
+                lofi_types::PromptKind::User,
+            );
+            a.prompt_queue.push(QueuedPrompt {
+                text: "queued prompt marker".into(),
+                kind: lofi_types::PromptKind::User,
+            });
+            // The loop reads no run event before the quit: a worker slow to
+            // reach its first event gives this order.
+            assert!(super::run::finish_quit(&mut a, &mut run).await.is_none());
+
+            let files = store::SessionStore::new(sessions)
+                .list_files_for_cwd(root.path())
+                .unwrap();
+            assert_eq!(files.len(), 1, "the quit must reuse the run's session");
+            let text = std::fs::read_to_string(files[0].path()).unwrap();
+            assert!(text.contains("first prompt marker"), "{text}");
+            assert!(text.contains("queued prompt marker"), "{text}");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn agent_task_panic_is_visible_and_task_settles() {
     let local = tokio::task::LocalSet::new();
     local
