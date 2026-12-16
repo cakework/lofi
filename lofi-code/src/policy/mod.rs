@@ -7,6 +7,7 @@ pub mod auto_mode;
 pub mod decision;
 pub mod defaults;
 pub mod engine;
+pub mod explain;
 pub mod extract;
 pub mod steer;
 pub mod token;

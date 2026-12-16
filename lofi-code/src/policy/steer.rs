@@ -58,10 +58,6 @@ impl SteerRule {
         }
     }
 
-    fn hint(&self, input: &SteerInput<'_>) -> Option<String> {
-        self.matches(input).then(|| self.hint.clone())
-    }
-
     fn matches(&self, input: &SteerInput<'_>) -> bool {
         match self.mode {
             MatchMode::Whole => whole_argv(input.tokens, input.wrappers)
@@ -127,6 +123,46 @@ impl<'a> SteerInput<'a> {
     }
 }
 
+/// What steering says about one command for one tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolSteer {
+    /// The first rule that covers the tool and matches.
+    pub rule: Option<(String, MatchMode)>,
+    /// The message that rule returns.
+    pub message: Option<String>,
+    /// Rules that match but do not cover this tool: a tool difference must not
+    /// hide why a rule did not fire.
+    pub skipped: Vec<(String, MatchMode)>,
+}
+
+/// The steering answer for `cmd` under `tool`.
+#[must_use]
+pub fn trace_for(
+    rules: &[SteerRule],
+    cmd: &str,
+    wrappers: &WrapperRuleMap,
+    tool: SteerTool,
+) -> ToolSteer {
+    let Ok(tokens) = tokenize(cmd) else {
+        return ToolSteer::default();
+    };
+    let input = SteerInput::new(&tokens, wrappers);
+    let mut trace = ToolSteer::default();
+    for rule in rules {
+        if !rule.matches(&input) {
+            continue;
+        }
+        let entry = (rule.name().to_string(), rule.mode);
+        if rule.covers(tool) {
+            trace.rule = Some(entry);
+            trace.message = Some(render(&rule.hint));
+            break;
+        }
+        trace.skipped.push(entry);
+    }
+    trace
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteeringRefusal {
     pub rule: String,
@@ -141,17 +177,11 @@ pub fn refusal_for(
     wrappers: &WrapperRuleMap,
     tool: SteerTool,
 ) -> Option<SteeringRefusal> {
-    let tokens = tokenize(cmd).ok()?;
-    let input = SteerInput::new(&tokens, wrappers);
-    rules
-        .iter()
-        .filter(|rule| rule.covers(tool))
-        .find_map(|rule| {
-            rule.hint(&input).map(|hint| SteeringRefusal {
-                rule: rule.name().to_string(),
-                message: render(&hint),
-            })
-        })
+    let trace = trace_for(rules, cmd, wrappers, tool);
+    Some(SteeringRefusal {
+        rule: trace.rule?.0,
+        message: trace.message?,
+    })
 }
 
 /// The rules the tool ships, as `[[steer]]` entries. A file entry with the

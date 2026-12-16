@@ -222,36 +222,17 @@ fn validate_rule_modes(config: &lofi_types::ShellPolicyConfig, source: &str) -> 
     Ok(())
 }
 
-/// What `lofi policy explain` reports.
-pub struct PolicyExplanation {
-    pub decision: lofi_code::policy::Decision,
-    /// The steering rule that matched, when one did. `None` when no rule
-    /// matched, or when a deny rule wins instead.
-    pub steer_rule: Option<String>,
-}
-
+/// The breakdown `lofi policy explain` prints for `command`.
+///
 /// # Errors
 /// Returns configuration errors when the config or policy path cannot be
 /// resolved, read, or parsed.
-pub fn evaluate_shell_policy(command: &str) -> Result<PolicyExplanation> {
+pub fn explain_shell_policy(command: &str) -> Result<lofi_code::policy::explain::Explanation> {
     let config_path = user_config_path()?;
     let policy_path = policy_config_path(&config_path)?;
     let config = load_policy_or_default(&policy_path)?;
     let policy = lofi_code::policy::defaults::resolve(&config);
-    let decision = policy.evaluate(command);
-    // A deny is authoritative and wins over steering, so only a command that
-    // would otherwise run or prompt is explained by a steering rule.
-    let steer_rule = if decision.action == lofi_types::PolicyAction::Deny {
-        None
-    } else {
-        policy
-            .steering_for(command, lofi_types::SteerTool::Bash)
-            .map(|refusal| refusal.rule)
-    };
-    Ok(PolicyExplanation {
-        decision,
-        steer_rule,
-    })
+    Ok(lofi_code::policy::explain::explain(&policy, command))
 }
 
 /// This is the low-level primitive used by [`load_config`]; callers may also

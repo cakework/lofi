@@ -20,6 +20,22 @@ pub struct Decision {
 }
 
 impl Decision {
+    /// The tool result text for a deny. With `steer` off, or for `jobSpawn`,
+    /// the reason drops the suggestion to use `jobSpawn`.
+    #[must_use]
+    pub fn deny_message(&self, tool: SteerTool, steer: bool) -> String {
+        let reason = if steer && tool == SteerTool::Bash {
+            self.reason.as_str()
+        } else {
+            self.reason_without_steering()
+        };
+        let suffix = self
+            .matched_command
+            .as_deref()
+            .map_or_default(|matched| format!(" (command: {matched})"));
+        format!("blocked by shell policy: {reason}{suffix}")
+    }
+
     /// The reason with the steering suggestion dropped.
     #[must_use]
     pub fn reason_without_steering(&self) -> &str {
@@ -29,6 +45,77 @@ impl Decision {
             .and_then(|r| r.strip_suffix("; "))
             .unwrap_or(&self.reason)
     }
+}
+
+/// The rule a command matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleRef {
+    pub match_str: String,
+    pub mode: MatchMode,
+}
+
+impl RuleRef {
+    fn new(entry: &CommandEntry) -> Self {
+        Self {
+            match_str: entry.match_str.clone(),
+            mode: entry.mode,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandTrace {
+    pub text: String,
+    pub source: CommandSource,
+    /// The deny rule that matched.
+    pub deny: Option<RuleRef>,
+    /// The ask rule that matched.
+    pub ask: Option<RuleRef>,
+    /// The allow rule that matched.
+    pub allow: Option<RuleRef>,
+    /// A wrapper covers the command name, so its own name raises no ask.
+    pub wrapper: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedirectTrace {
+    pub op: String,
+    pub target: String,
+    pub command: String,
+    pub verdict: RedirectVerdict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedirectVerdict {
+    /// An input redirect, left to the command rules.
+    Input,
+    /// An `N>&M` duplication the configuration allows.
+    FdDup,
+    Safe,
+    /// Allowed by the redirect policy.
+    Allowed,
+    /// Refused by the redirect policy.
+    Refused(PolicyAction),
+}
+
+#[derive(Debug, Clone)]
+pub struct HeredocTrace {
+    pub op: String,
+    pub target: String,
+    pub command: String,
+    pub action: PolicyAction,
+}
+
+/// How the engine reached its decision; `lofi policy explain` renders it.
+#[derive(Debug, Clone, Default)]
+pub struct Trace {
+    /// The top-level tokens, in source order.
+    pub tokens: Vec<Token>,
+    /// The parse error, when `tokenize` failed.
+    pub parse_error: Option<String>,
+    pub commands: Vec<CommandTrace>,
+    pub redirects: Vec<RedirectTrace>,
+    pub heredocs: Vec<HeredocTrace>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,56 +147,75 @@ impl ResolvedPolicy {
 
     #[must_use]
     pub fn evaluate(&self, command: &str) -> Decision {
+        self.evaluate_traced(command).0
+    }
+
+    /// The decision for `command`, with the steps that produced it.
+    #[must_use]
+    pub fn evaluate_traced(&self, command: &str) -> (Decision, Trace) {
+        let mut trace = Trace::default();
         let tokens = match tokenize(command) {
             Ok(t) => t,
             Err(e) => {
-                return Decision {
-                    action: PolicyAction::Ask,
-                    reason: format!("unparseable: {e}"),
-                    matched_command: Some(command.to_string()),
-                    ask_rule: false,
-                    steer: None,
-                };
+                let reason = format!("unparseable: {e}");
+                trace.parse_error = Some(e);
+                return (
+                    Decision {
+                        action: PolicyAction::Ask,
+                        reason,
+                        matched_command: Some(command.to_string()),
+                        ask_rule: false,
+                        steer: None,
+                    },
+                    trace,
+                );
             }
         };
+        trace.tokens.clone_from(&tokens);
 
         // Hard-coded (not a per-rule deny): no opt-out and no config knob
         // turn this off, because a detached child outlives the Bash call and
         // the model never sees its output.
         if let Some((base, suggestion)) = detect_backgrounding(&tokens) {
-            return Decision {
-                action: PolicyAction::Deny,
-                reason: format!("{base}; {suggestion}"),
-                matched_command: Some(command.to_string()),
-                ask_rule: false,
-                steer: Some(suggestion),
-            };
+            return (
+                Decision {
+                    action: PolicyAction::Deny,
+                    reason: format!("{base}; {suggestion}"),
+                    matched_command: Some(command.to_string()),
+                    ask_rule: false,
+                    steer: Some(suggestion),
+                },
+                trace,
+            );
         }
 
         let cmds = extract_commands(&tokens, CommandSource::Direct, &self.wrappers);
         if cmds.is_empty() {
-            return Decision {
-                action: PolicyAction::Ask,
-                reason: "empty or unrecognized command".into(),
-                matched_command: Some(command.to_string()),
-                ask_rule: false,
-                steer: None,
-            };
+            return (
+                Decision {
+                    action: PolicyAction::Ask,
+                    reason: "empty or unrecognized command".into(),
+                    matched_command: Some(command.to_string()),
+                    ask_rule: false,
+                    steer: None,
+                },
+                trace,
+            );
         }
 
-        let cmd_decision = self.evaluate_commands(&cmds);
+        let cmd_decision = self.evaluate_commands(&cmds, &mut trace);
         if cmd_decision.action == PolicyAction::Deny {
-            return cmd_decision;
+            return (cmd_decision, trace);
         }
 
-        let redir_decision = self.evaluate_redirects(&cmds);
+        let redir_decision = self.evaluate_redirects(&cmds, &mut trace);
         if redir_decision.action == PolicyAction::Deny {
-            return redir_decision;
+            return (redir_decision, trace);
         }
 
-        let here_decision = self.evaluate_heredocs(&cmds);
+        let here_decision = self.evaluate_heredocs(&cmds, &mut trace);
         if here_decision.action == PolicyAction::Deny {
-            return here_decision;
+            return (here_decision, trace);
         }
 
         let winner = [&cmd_decision, &redir_decision, &here_decision]
@@ -137,24 +243,27 @@ impl ResolvedPolicy {
             winner
         };
 
-        Decision {
-            action,
-            reason: if action == PolicyAction::Ask && named.reason.is_empty() {
-                "no policy match".into()
-            } else {
-                named.reason.clone()
+        (
+            Decision {
+                action,
+                reason: if action == PolicyAction::Ask && named.reason.is_empty() {
+                    "no policy match".into()
+                } else {
+                    named.reason.clone()
+                },
+                matched_command: named.matched_command.clone(),
+                // The rule that matched the command itself decides whether the
+                // user answers this prompt, whatever source merged the action.
+                ask_rule: cmd_decision.ask_rule,
+                // Only the backgrounding deny (an early return above) carries a
+                // steering suggestion, so a merged winner never does.
+                steer: None,
             },
-            matched_command: named.matched_command.clone(),
-            // The rule that matched the command itself decides whether the
-            // user answers this prompt, whatever source merged the action.
-            ask_rule: cmd_decision.ask_rule,
-            // Only the backgrounding deny (an early return above) carries a
-            // steering suggestion, so a merged winner never does.
-            steer: None,
-        }
+            trace,
+        )
     }
 
-    fn evaluate_commands(&self, cmds: &[ExtractedCommand]) -> Decision {
+    fn evaluate_commands(&self, cmds: &[ExtractedCommand], trace: &mut Trace) -> Decision {
         let mut result = PolicyAction::Allow;
         let mut reason = String::new();
         let mut matched = None;
@@ -162,6 +271,14 @@ impl ResolvedPolicy {
         let mut saw_direct_unmatched = false;
 
         for cmd in cmds {
+            let mut command = CommandTrace {
+                text: cmd.full_text.clone(),
+                source: cmd.source,
+                deny: None,
+                ask: None,
+                allow: None,
+                wrapper: false,
+            };
             // A deny rule looks through a leading `NAME=value` word: an
             // assignment must not carry a denied program past the deny list
             // (`FOO=1 doas ls` is still a `doas` call).
@@ -169,7 +286,9 @@ impl ResolvedPolicy {
                 match_entry(cmd, &e.match_str, e.mode)
                     || match_entry(&without_leading_assignments(cmd), &e.match_str, e.mode)
             });
-            if deny_match.is_some() {
+            if let Some(rule) = deny_match {
+                command.deny = Some(RuleRef::new(rule));
+                trace.commands.push(command);
                 return Decision {
                     action: PolicyAction::Deny,
                     reason: format!("denied: {}", cmd.name),
@@ -186,6 +305,7 @@ impl ResolvedPolicy {
                 .iter()
                 .find(|e| match_entry(cmd, &e.match_str, e.mode));
             if let Some(rule) = rule_match {
+                command.ask = Some(RuleRef::new(rule));
                 result = PolicyAction::Ask;
                 reason = format!(
                     "requires confirmation by a configured rule: {}",
@@ -199,7 +319,8 @@ impl ResolvedPolicy {
                 .allow
                 .iter()
                 .find(|e| match_entry(cmd, &e.match_str, e.mode));
-            if allow_match.is_some() {
+            if let Some(rule) = allow_match {
+                command.allow = Some(RuleRef::new(rule));
                 if result == PolicyAction::Allow
                     && (cmd.source != CommandSource::Direct || !saw_direct_unmatched)
                 {
@@ -215,12 +336,14 @@ impl ResolvedPolicy {
                 // name is not another unmatched command that can veto it.
                 let is_wrapper = cmd.source == CommandSource::Direct
                     && self.wrappers.contains_key(&cmd.name.to_ascii_lowercase());
+                command.wrapper = is_wrapper;
                 if result == PolicyAction::Allow && !is_wrapper {
                     result = PolicyAction::Ask;
                     reason = format!("no policy match: {}", cmd.name);
                     matched = Some(cmd.full_text.clone());
                 }
             }
+            trace.commands.push(command);
         }
 
         Decision {
@@ -232,22 +355,30 @@ impl ResolvedPolicy {
         }
     }
 
-    fn evaluate_redirects(&self, cmds: &[ExtractedCommand]) -> Decision {
+    fn evaluate_redirects(&self, cmds: &[ExtractedCommand], trace: &mut Trace) -> Decision {
         for cmd in cmds {
             for (op, target) in &cmd.redirects {
                 let base = op.trim_start_matches(|c: char| c.is_ascii_digit());
-                if matches!(base, "<" | "<<" | "<<-" | "<<<") {
-                    continue;
-                }
-                if op.ends_with('&') && self.redirects.allow_fd_dup {
-                    continue;
-                }
-                if self.redirects.safe_targets.iter().any(|t| t == target) {
-                    continue;
-                }
-                if self.redirects.action != PolicyAction::Allow {
+                let verdict = if matches!(base, "<" | "<<" | "<<-" | "<<<") {
+                    RedirectVerdict::Input
+                } else if op.ends_with('&') && self.redirects.allow_fd_dup {
+                    RedirectVerdict::FdDup
+                } else if self.redirects.safe_targets.iter().any(|t| t == target) {
+                    RedirectVerdict::Safe
+                } else if self.redirects.action == PolicyAction::Allow {
+                    RedirectVerdict::Allowed
+                } else {
+                    RedirectVerdict::Refused(self.redirects.action)
+                };
+                trace.redirects.push(RedirectTrace {
+                    op: op.clone(),
+                    target: target.clone(),
+                    command: cmd.full_text.clone(),
+                    verdict: verdict.clone(),
+                });
+                if let RedirectVerdict::Refused(action) = verdict {
                     return Decision {
-                        action: self.redirects.action,
+                        action,
                         reason: format!("redirect {op} {target}"),
                         matched_command: Some(cmd.full_text.clone()),
                         ask_rule: false,
@@ -265,21 +396,24 @@ impl ResolvedPolicy {
         }
     }
 
-    fn evaluate_heredocs(&self, cmds: &[ExtractedCommand]) -> Decision {
+    fn evaluate_heredocs(&self, cmds: &[ExtractedCommand], trace: &mut Trace) -> Decision {
         for cmd in cmds {
-            if cmd
-                .redirects
-                .iter()
-                .any(|(op, _)| op == "<<" || op == "<<-")
-                && self.heredocs.action != PolicyAction::Allow
-            {
-                return Decision {
-                    action: self.heredocs.action,
-                    reason: "heredoc detected".into(),
-                    matched_command: Some(cmd.full_text.clone()),
-                    ask_rule: false,
-                    steer: None,
-                };
+            for (op, target) in &cmd.redirects {
+                if (op == "<<" || op == "<<-") && self.heredocs.action != PolicyAction::Allow {
+                    trace.heredocs.push(HeredocTrace {
+                        op: op.clone(),
+                        target: target.clone(),
+                        command: cmd.full_text.clone(),
+                        action: self.heredocs.action,
+                    });
+                    return Decision {
+                        action: self.heredocs.action,
+                        reason: "heredoc detected".into(),
+                        matched_command: Some(cmd.full_text.clone()),
+                        ask_rule: false,
+                        steer: None,
+                    };
+                }
             }
         }
         Decision {

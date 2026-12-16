@@ -107,12 +107,7 @@ impl BuiltinTools {
         }
         match decision.action {
             lofi_types::PolicyAction::Deny => {
-                let reason = if steer && tool == lofi_types::SteerTool::Bash {
-                    decision.reason.as_str()
-                } else {
-                    decision.reason_without_steering()
-                };
-                let output = format!("blocked by shell policy: {reason}{suffix}");
+                let output = decision.deny_message(tool, steer);
                 Some(self.refuse(cmd, &output))
             }
             lofi_types::PolicyAction::Ask => {

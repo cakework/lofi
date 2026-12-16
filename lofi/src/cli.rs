@@ -320,29 +320,7 @@ async fn run_command(command: Command, root: &std::path::Path) -> anyhow::Result
 }
 
 fn policy_explain(cmd: &str) -> anyhow::Result<()> {
-    let explanation =
-        lofi_core::config_loader::evaluate_shell_policy(cmd).context("evaluate shell policy")?;
-    let decision = explanation.decision;
-    let action_str = match decision.action {
-        lofi_types::PolicyAction::Allow => "allow",
-        lofi_types::PolicyAction::Ask => "ask",
-        lofi_types::PolicyAction::Deny => "deny",
-    };
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    writeln!(out, "action: {action_str}")?;
-    if !decision.reason.is_empty() {
-        writeln!(out, "reason: {}", decision.reason)?;
-    }
-    if let Some(matched) = &decision.matched_command {
-        writeln!(out, "matched: {matched}")?;
-    }
-    // Deny wins over steering, so a denied command is explained by its deny
-    // rule alone and never by a steering rule it also matches.
-    if let Some(steer_rule) = &explanation.steer_rule {
-        writeln!(out, "steer: {steer_rule}")?;
-    }
-    Ok(())
+    crate::explain_view::print(cmd)
 }
 
 fn build_print_opts(

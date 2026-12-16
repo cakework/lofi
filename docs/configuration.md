@@ -611,9 +611,40 @@ match = "sleep"
 enabled = false
 ```
 
-The `sleep` rule covers `lofi.bash` alone, because a job outlives the turn. Configured rules and shipped rules form one ordered list: the rules `[[steer]]` entries define, in file order, then the shipped rules no entry replaces or turns off, and the first match decides. Passing `steer: false` disables steering while keeping `allow`, `ask`, and `deny` active. `lofi policy explain` prints a `steer:` line naming the rule that refused: its `match`, or `redirect`.
+The `sleep` rule covers `lofi.bash` alone, because a job outlives the turn. Configured rules and shipped rules form one ordered list: the rules `[[steer]]` entries define, in file order, then the shipped rules no entry replaces or turns off, and the first match decides. Passing `steer: false` disables steering while keeping `allow`, `ask`, and `deny` active. `lofi policy explain` prints the message each tool returns for a steered command.
 
 Configuration loading fails if `hint` is empty or repeats `steer: false`, if a rule has no `mode` or a `match` its mode needs, if two entries define one rule, or if `enabled = false` names no rule. The refusal text is fixed per rule, so a hint names the tool to use instead of the text that matched.
+
+### Explaining a decision
+
+`lofi policy explain <COMMAND>` shows what each tool does with a command, why, and the text the agent gets back. It never runs the command.
+
+The output reads from the top down:
+
+- The first line is the command, after a `$` prompt.
+- `Tokens` lists the tokens the parser reads, in source order, numbered, with the role each one plays in parentheses: `program`, `arg`, `assignment`, `keyword`, `operator`, `redirect`, or `group`. A group indents the tokens inside it.
+- `Policy evaluation` lists each command the policy extracted, then `->`, then its outcome: `allow`, `ask`, `deny`, `wrapper`, or `no rule`. A redirect and a heredoc sit under the command that owns them. An unmatched command fails closed to `ask`, unless a wrapper rule covers it. The section is left out when no rule or policy check decided the command.
+- A section follows for `lofi.bash` and a section for `lofi.jobSpawn`, in that order. Each section states its own outcome on its first line: `✓ allow`, `? ask`, `✗ deny`, or `✗ steer`. A steering refusal that `steer: false` cancels carries `(overridable)`. The lines after `▌` are the message for that outcome: the exact text the tool returns to the agent for a `steer` or a `deny`, the reason that prompts the user for an `ask`, and the note for an allowed call that needs one.
+
+```text
+$ sleep 5
+
+Tokens:
+1. sleep (program)
+2. 5 (arg)
+
+Policy evaluation:
+✓ sleep 5 -> allow
+
+lofi.bash: ✗ steer (overridable)
+▌ Steering: this command is a foreground sleep. For a short wait use lofi.sleep(5). ...
+▌ Set steer: false to run this command.
+
+lofi.jobSpawn: ✓ allow
+▌ steering rule `sleep` covers lofi.bash only
+``` 
+
+Long text wraps to the terminal width, up to 100 columns. The output uses color when stdout is a terminal, unless `NO_COLOR` is set. Color never carries a meaning alone: every verdict has a glyph and a word.
 
 ### Command wrappers
 
