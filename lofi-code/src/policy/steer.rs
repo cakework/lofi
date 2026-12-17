@@ -2,7 +2,8 @@
 //! on the call opts out.
 //!
 //! `[[steer]]` entries and the shipped rules form one ordered list; the first
-//! match wins.
+//! match wins. `lofi.sleep` steers on live work instead of on a command, so
+//! the two surfaces share only the refusal shape.
 
 use std::cell::OnceCell;
 
@@ -12,8 +13,14 @@ use super::engine::{match_entry, prefix_match, steering_commands};
 use super::extract::{effective_argv, ExtractedCommand, WrapperRuleMap};
 use super::token::{tokenize, Token};
 
-/// Line two of every refusal. A configured `hint` must not repeat it.
 pub const STEER_OPT_OUT: &str = "Set steer: false to run this command.";
+
+pub const SLEEP_OPT_OUT: &str = "Call lofi.sleep(seconds, { steer: false }) to wait anyway.";
+
+#[must_use]
+pub fn refusal(hint: &str, opt_out: &str) -> String {
+    format!("Steering: {hint}\n{opt_out}")
+}
 
 #[derive(Debug, Clone)]
 pub struct SteerRule {
@@ -155,7 +162,7 @@ pub fn trace_for(
         let entry = (rule.name().to_string(), rule.mode);
         if rule.covers(tool) {
             trace.rule = Some(entry);
-            trace.message = Some(render(&rule.hint));
+            trace.message = Some(refusal(&rule.hint, STEER_OPT_OUT));
             break;
         }
         trace.skipped.push(entry);
@@ -258,10 +265,6 @@ const CODEX_HINT: &str =
 const PIPE_HINT: &str = "this command ends in an output filter. Output is already capped, and the pipe makes `code` the filter's status. Run the command unpiped and filter `output` in the script.";
 
 const REDIRECT_HINT: &str = "this job redirects its output to a file. Use lofi.jobRead instead.";
-
-fn render(hint: &str) -> String {
-    format!("Steering: {hint}\n{STEER_OPT_OUT}")
-}
 
 /// The argv when the whole line is one command; `None` for anything else on
 /// the line.
