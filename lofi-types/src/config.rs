@@ -278,6 +278,14 @@ pub enum MatchMode {
     Prefix,
     Substring,
     Args,
+    /// The whole line is one invocation of `match`: no operator, redirect, or
+    /// group. Steering only.
+    Whole,
+    /// A pipeline whose last stage starts with `match`. Steering only.
+    Pipe,
+    /// A redirect to a file nothing else in the command reads. `match` is
+    /// unused. Steering only.
+    Redirect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,17 +295,38 @@ pub struct CommandEntry {
     pub mode: MatchMode,
 }
 
-/// A `[[steer]]` rule: a command the `bash` tool refuses with a hint about
-/// the tool to use instead, unless the call sets `steer: false`.
+/// A tool that steering refuses for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SteerTool {
+    #[serde(rename = "bash")]
+    Bash,
+    #[serde(rename = "jobSpawn")]
+    Job,
+}
+
+/// A `[[steer]]` rule, from `policy.toml` or the shipped list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SteerEntry {
-    #[serde(rename = "match")]
+    /// The command the rule matches, and the name `lofi policy explain` reports.
+    /// An entry with the `match` of a shipped rule replaces that rule; the
+    /// `redirect` mode has no `match` and is known by its `mode`.
+    #[serde(rename = "match", default)]
     pub match_str: String,
-    pub mode: MatchMode,
-    /// The body of the refusal. The tool renders it after `Steering: ` and
-    /// adds the `steer: false` opt-out line, so a hint does not repeat it.
+    /// How `match` compares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<MatchMode>,
+    /// The body of the refusal. The tool adds the `Steering: ` prefix and the
+    /// `steer: false` opt-out line, so a hint does not repeat them.
+    #[serde(default)]
     pub hint: String,
+    /// The tools the rule refuses for; empty covers every tool.
+    #[serde(default)]
+    pub tools: Vec<SteerTool>,
+    /// `false` turns off the rule the entry names, whether the file defines it
+    /// or the tool ships it.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

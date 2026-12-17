@@ -22,7 +22,6 @@ pub(crate) mod fs;
 mod jobs;
 pub(crate) mod memory;
 pub mod skills;
-mod steer;
 mod timers;
 mod todos;
 pub(crate) mod truncate;
@@ -40,7 +39,6 @@ pub use jobs::{
     JobAttributes, JobColor, JobInfo, JobNotice, JobRegistry, JobScreen, JobScreenLine, JobSpan,
     JobStyle,
 };
-pub use steer::STEER_OPT_OUT;
 pub use timers::{TimerInfo, TimerRegistry};
 pub use todos::{TodoPatch, TodoRegistry};
 pub(crate) use truncate::{format_size, truncate_head_with};
@@ -633,7 +631,7 @@ mod tests {
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
-            steer: Vec::new(),
+            steering: crate::policy::steer::builtin_rules(),
             wrappers: std::collections::HashMap::new(),
             redirects: lofi_types::RedirectPolicy::default(),
             heredocs: lofi_types::HeredocPolicy::default(),
@@ -1197,8 +1195,10 @@ mod tests {
             yolo: true,
             steer: vec![lofi_types::SteerEntry {
                 match_str: match_str.to_string(),
-                mode: lofi_types::MatchMode::Prefix,
+                mode: Some(lofi_types::MatchMode::Prefix),
                 hint: hint.to_string(),
+                tools: Vec::new(),
+                enabled: true,
             }],
             ..lofi_types::ShellPolicyConfig::default()
         });
@@ -1277,13 +1277,17 @@ mod tests {
             steer: vec![
                 lofi_types::SteerEntry {
                     match_str: "git".to_string(),
-                    mode: lofi_types::MatchMode::Prefix,
+                    mode: Some(lofi_types::MatchMode::Prefix),
                     hint: "Use jj instead.".to_string(),
+                    tools: Vec::new(),
+                    enabled: true,
                 },
                 lofi_types::SteerEntry {
                     match_str: "sleep".to_string(),
-                    mode: lofi_types::MatchMode::Prefix,
+                    mode: Some(lofi_types::MatchMode::Prefix),
                     hint: "Configured sleep hint.".to_string(),
+                    tools: Vec::new(),
+                    enabled: true,
                 },
             ],
             ..lofi_types::ShellPolicyConfig::default()
@@ -1324,8 +1328,10 @@ mod tests {
             }],
             steer: vec![lofi_types::SteerEntry {
                 match_str: "git".to_string(),
-                mode: lofi_types::MatchMode::Prefix,
+                mode: Some(lofi_types::MatchMode::Prefix),
                 hint: "Use jj instead.".to_string(),
+                tools: Vec::new(),
+                enabled: true,
             }],
             ..lofi_types::ShellPolicyConfig::default()
         });
@@ -1374,8 +1380,10 @@ mod tests {
             yolo: true,
             steer: vec![lofi_types::SteerEntry {
                 match_str: "git".to_string(),
-                mode: lofi_types::MatchMode::Prefix,
+                mode: Some(lofi_types::MatchMode::Prefix),
                 hint: "Use jj instead.".to_string(),
+                tools: Vec::new(),
+                enabled: true,
             }],
             ..lofi_types::ShellPolicyConfig::default()
         });
@@ -1411,8 +1419,10 @@ mod tests {
             }],
             steer: vec![lofi_types::SteerEntry {
                 match_str: "git".to_string(),
-                mode: lofi_types::MatchMode::Prefix,
+                mode: Some(lofi_types::MatchMode::Prefix),
                 hint: "Use jj instead.".to_string(),
+                tools: Vec::new(),
+                enabled: true,
             }],
             ..lofi_types::ShellPolicyConfig::default()
         });

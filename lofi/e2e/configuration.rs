@@ -383,15 +383,47 @@ action = "deny"
     )
     .unwrap();
 
-    for (command, action) in [
-        ("fixture-tool read value", "action: allow"),
-        ("printf before; fixture-ask --confirm now", "action: ask"),
-        ("fixture-deny one --never", "action: deny"),
-        ("fixture-wrap -c 'fixture-tool wrapped'", "action: allow"),
-        ("fixture-tool write > /dev/null", "action: allow"),
-        ("fixture-tool write > output.txt", "action: deny"),
-        ("fixture-tool read <<EOF", "action: deny"),
-        ("fixture-tool read &", "action: deny"),
+    for (command, bash, job) in [
+        (
+            "fixture-tool read value",
+            "lofi.bash: ✓ allow",
+            "lofi.jobSpawn: ✓ allow",
+        ),
+        (
+            "printf before; fixture-ask --confirm now",
+            "lofi.bash: ? ask",
+            "lofi.jobSpawn: ? ask",
+        ),
+        (
+            "fixture-deny one --never",
+            "lofi.bash: ✗ deny",
+            "lofi.jobSpawn: ✗ deny",
+        ),
+        (
+            "fixture-wrap -c 'fixture-tool wrapped'",
+            "lofi.bash: ✓ allow",
+            "lofi.jobSpawn: ✓ allow",
+        ),
+        (
+            "fixture-tool write > /dev/null",
+            "lofi.bash: ✓ allow",
+            "lofi.jobSpawn: ✓ allow",
+        ),
+        (
+            "fixture-tool write > output.txt",
+            "lofi.bash: ✗ deny",
+            "lofi.jobSpawn: ✗ deny",
+        ),
+        (
+            "fixture-tool read <<EOF",
+            "lofi.bash: ✗ deny",
+            "lofi.jobSpawn: ✗ deny",
+        ),
+        (
+            "fixture-tool read &",
+            "lofi.bash: ✗ deny",
+            "lofi.jobSpawn: ✗ deny",
+        ),
     ] {
         let output = fixture.output(&["policy", "explain", command]);
         assert!(
@@ -399,11 +431,13 @@ action = "deny"
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains(action),
-            "command={command} stdout={}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for headline in [bash, job] {
+            assert!(
+                stdout.contains(&format!("{headline}\n")),
+                "command={command} stdout={stdout}"
+            );
+        }
     }
     assert_eq!(server.request_count(), 0);
 
@@ -416,10 +450,11 @@ action = "deny"
     ]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout
-            .contains("reason: requires confirmation by a configured rule: fixture-ask --confirm"),
+        stdout.contains("▌ ask rule `fixture-ask --confirm` (substring)\n"),
         "stdout={stdout}"
     );
+
+    assert!(stdout.contains("Tokens:\n"), "stdout={stdout}");
 }
 
 #[test]
@@ -473,10 +508,7 @@ fn policy_explain_names_the_matched_steer_rule() {
     let fixture = Fixture::new(&server);
     std::fs::write(
         fixture.config.parent().unwrap().join("policy.toml"),
-        "[[steer]]
-match = \"git\"
-mode = \"prefix\"
-hint = \"Use jj instead: jj status, jj diff -s, jj commit.\"\n",
+        "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj instead: jj status, jj diff -s, jj commit.\"\n",
     )
     .unwrap();
 
@@ -487,15 +519,65 @@ hint = \"Use jj instead: jj status, jj diff -s, jj commit.\"\n",
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("steer: git"), "stdout={stdout}");
+    assert!(
+        stdout.contains(
+            "$ git status\n\nTokens:\n1. git (program)\n2. status (arg)\n\nlofi.bash: ✗ steer (overridable)\n▌ Steering: Use jj instead: jj status, jj diff -s, jj commit.\n▌ Set steer: false to run this command.\n\nlofi.jobSpawn: ✗ steer (overridable)\n▌ Steering: Use jj instead: jj status, jj diff -s, jj commit.\n▌ Set steer: false to run this command.\n"
+        ),
+        "stdout={stdout}"
+    );
+    // No rule matched, so there is no evaluation section.
+    assert!(!stdout.contains("Policy evaluation:"), "stdout={stdout}");
+
+    // The sleep rule covers bash alone: jobSpawn asks instead.
+    let builtin = fixture.output(&["policy", "explain", "sleep 5"]);
+    assert!(builtin.status.success());
+    let stdout = String::from_utf8_lossy(&builtin.stdout);
+    assert!(
+        stdout.contains(
+            "lofi.bash: ✗ steer (overridable)\n▌ Steering: this command is a foreground sleep."
+        ),
+        "stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("lofi.jobSpawn: ? ask\n▌ no rule matches `sleep 5`\n"),
+        "stdout={stdout}"
+    );
 
     // A rule names a program, not a word anywhere in the command.
     let plain = fixture.output(&["policy", "explain", "grep -rn git ."]);
     assert!(plain.status.success());
+    let stdout = String::from_utf8_lossy(&plain.stdout);
+    assert!(!stdout.contains("✗ steer"), "stdout={stdout}");
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn a_steer_entry_turns_a_builtin_rule_off() {
+    let server = MockServer::start(Vec::new());
+    let fixture = Fixture::new(&server);
+    std::fs::write(
+        fixture.config.parent().unwrap().join("policy.toml"),
+        "[[steer]]\nmatch = \"sleep\"\nenabled = false\n",
+    )
+    .unwrap();
+
+    let sleep = fixture.output(&["policy", "explain", "sleep 5"]);
     assert!(
-        !String::from_utf8_lossy(&plain.stdout).contains("steer:"),
-        "stdout={}",
-        String::from_utf8_lossy(&plain.stdout)
+        sleep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sleep.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&sleep.stdout);
+    assert!(!stdout.contains("foreground sleep"), "stdout={stdout}");
+    assert!(stdout.contains("lofi.bash: ? ask"), "stdout={stdout}");
+
+    let cli = fixture.output(&["policy", "explain", "claude -p hi"]);
+    assert!(cli.status.success());
+    let stdout = String::from_utf8_lossy(&cli.stdout);
+    assert!(stdout.contains("claude CLI"), "stdout={stdout}");
+    assert!(
+        stdout.contains("lofi.bash: ✗ steer (overridable)"),
+        "stdout={stdout}"
     );
     assert_eq!(server.request_count(), 0);
 }

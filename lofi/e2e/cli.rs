@@ -150,7 +150,10 @@ fn informational_cli_commands_run_without_a_tty() {
 
     let policy = fixture.output(&["policy", "explain", "printf safe"]);
     assert!(policy.status.success());
-    assert!(String::from_utf8_lossy(&policy.stdout).contains("action: allow"));
+    let policy = String::from_utf8_lossy(&policy.stdout);
+    assert!(policy.contains("lofi.bash: ✓ allow"), "{policy}");
+    assert!(policy.contains("lofi.jobSpawn: ✓ allow"), "{policy}");
+    assert!(!policy.contains("Policy evaluation:"), "{policy}");
 
     let models = fixture.output(&["models"]);
     assert!(models.status.success());

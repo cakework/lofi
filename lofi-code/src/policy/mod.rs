@@ -7,11 +7,14 @@ pub mod auto_mode;
 pub mod decision;
 pub mod defaults;
 pub mod engine;
+pub mod explain;
 pub mod extract;
+pub mod steer;
 pub mod token;
 
 pub use engine::{Decision, ResolvedPolicy};
 pub use extract::WrapperRuleMap;
+pub use steer::{SteerRule, SteeringRefusal, STEER_OPT_OUT};
 
 /// The built-in mode when no mode is set: `AskAuto` when auto mode is
 /// configured, otherwise `AskManual`.

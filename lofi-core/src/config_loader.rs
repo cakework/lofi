@@ -73,6 +73,7 @@ pub fn load_policy_or_default(path: &Path) -> Result<lofi_types::ShellPolicyConf
             let config: lofi_types::ShellPolicyConfig = doc
                 .try_into()
                 .map_err(|e| Error::Config(format!("parse error in {}: {e}", path.display())))?;
+            validate_rule_modes(&config, &source)?;
             validate_steer_rules(&config, &source)?;
             Ok(config)
         }
@@ -83,6 +84,7 @@ pub fn load_policy_or_default(path: &Path) -> Result<lofi_types::ShellPolicyConf
             let config: lofi_types::ShellPolicyConfig = doc
                 .try_into()
                 .map_err(|e| Error::Config(format!("env override: {e}")))?;
+            validate_rule_modes(&config, "policy env override")?;
             validate_steer_rules(&config, "policy env override")?;
             Ok(config)
         }
@@ -110,61 +112,127 @@ fn reject_removed_keys(doc: &toml::Value, source: &str) -> Result<()> {
     Ok(())
 }
 
-/// A `[[steer]]` rule the tool cannot render fails to load, so a bad rule is
-/// visible in `lofi policy explain` as well as in a session.
+/// A bad `[[steer]]` entry fails to load, so `lofi policy explain` reports it
+/// as well as a session does.
 ///
 /// # Errors
 /// [`Error::Config`] naming the source and the offending rule.
 fn validate_steer_rules(config: &lofi_types::ShellPolicyConfig, source: &str) -> Result<()> {
+    let mut defined: Vec<String> = Vec::new();
+    let mut off: Vec<String> = Vec::new();
     for rule in &config.steer {
-        if rule.hint.trim().is_empty() {
+        let Some(key) = lofi_code::policy::steer::entry_key(rule) else {
             return Err(Error::Config(format!(
-                "{source}: the `[[steer]]` rule for `{}` needs a `hint`",
-                rule.match_str
+                "{source}: a `[[steer]]` entry needs a `match`, or the `mode` of a rule to turn off"
+            )));
+        };
+        if !rule.enabled {
+            if !rule.hint.trim().is_empty() || !rule.tools.is_empty() {
+                return Err(Error::Config(format!(
+                    "{source}: the `[[steer]]` entry that turns off `{key}` sets only `match` or `mode`"
+                )));
+            }
+            if off.contains(&key) {
+                return Err(Error::Config(format!(
+                    "{source}: two `[[steer]]` entries turn off the rule `{key}`"
+                )));
+            }
+            off.push(key);
+            continue;
+        }
+        if defined.contains(&key) {
+            return Err(Error::Config(format!(
+                "{source}: two `[[steer]]` entries define the rule `{key}`"
             )));
         }
-        if rule.hint.contains(lofi_code::tools::STEER_OPT_OUT) {
+        let Some(mode) = rule.mode else {
             return Err(Error::Config(format!(
-                "{source}: the `[[steer]]` hint for `{}` repeats the opt-out line; lofi adds `{}` to every steering refusal",
-                rule.match_str,
-                lofi_code::tools::STEER_OPT_OUT
+                "{source}: the `[[steer]]` rule `{key}` needs a `mode`"
+            )));
+        };
+        if rule.match_str.trim().is_empty() && mode != lofi_types::MatchMode::Redirect {
+            return Err(Error::Config(format!(
+                "{source}: the `[[steer]]` rule `{key}` needs a `match`"
+            )));
+        }
+        if rule.hint.trim().is_empty() {
+            return Err(Error::Config(format!(
+                "{source}: the `[[steer]]` rule `{key}` needs a `hint`"
+            )));
+        }
+        if rule.hint.contains(lofi_code::policy::STEER_OPT_OUT) {
+            return Err(Error::Config(format!(
+                "{source}: the `[[steer]]` hint for `{key}` repeats the opt-out line; lofi adds `{}` to every steering refusal",
+                lofi_code::policy::STEER_OPT_OUT
+            )));
+        }
+        defined.push(key);
+    }
+    let shipped: Vec<String> = lofi_code::policy::steer::builtin_entries()
+        .iter()
+        .filter_map(lofi_code::policy::steer::entry_key)
+        .collect();
+    for key in &off {
+        if defined.contains(key) {
+            return Err(Error::Config(format!(
+                "{source}: the `[[steer]]` entry for `{key}` turns off a rule the same file defines"
+            )));
+        }
+        if !shipped.contains(key) {
+            return Err(Error::Config(format!(
+                "{source}: no steering rule named `{key}`; the rules lofi ships are {} and the file defines {}",
+                quoted_rules(&shipped),
+                quoted_rules(&defined)
             )));
         }
     }
     Ok(())
 }
 
-/// What `lofi policy explain` reports: the decision, and the configured
-/// steering rule that matched when one did.
-pub struct PolicyExplanation {
-    pub decision: lofi_code::policy::Decision,
-    /// The `match` of the first `[[steer]]` rule that matched. `None` when no
-    /// configured rule matched, or when a deny rule wins instead.
-    pub steer_rule: Option<String>,
+fn quoted_rules(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "none".to_string()
+    } else {
+        keys.iter()
+            .map(|key| format!("`{key}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
+/// `whole`, `pipe`, and `redirect` read the whole line, which an approval rule
+/// never sees.
+///
+/// # Errors
+/// [`Error::Config`] naming the source and the mode.
+fn validate_rule_modes(config: &lofi_types::ShellPolicyConfig, source: &str) -> Result<()> {
+    for entry in config.allow.iter().chain(&config.ask).chain(&config.deny) {
+        if matches!(
+            entry.mode,
+            lofi_types::MatchMode::Whole
+                | lofi_types::MatchMode::Pipe
+                | lofi_types::MatchMode::Redirect
+        ) {
+            return Err(Error::Config(format!(
+                "{source}: `mode = \"{}\"` works in `[[steer]]` rules only",
+                lofi_code::policy::steer::mode_name(entry.mode)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The breakdown `lofi policy explain` prints for `command`.
+///
 /// # Errors
 /// Returns configuration errors when the config or policy path cannot be
 /// resolved, read, or parsed.
-pub fn evaluate_shell_policy(command: &str) -> Result<PolicyExplanation> {
+pub fn explain_shell_policy(command: &str) -> Result<lofi_code::policy::explain::Explanation> {
     let config_path = user_config_path()?;
     let policy_path = policy_config_path(&config_path)?;
     let config = load_policy_or_default(&policy_path)?;
     let policy = lofi_code::policy::defaults::resolve(&config);
-    let decision = policy.evaluate(command);
-    // A deny is authoritative and wins over steering, so only a command that
-    // would otherwise run or prompt is explained by a steering rule.
-    let steer_rule = if decision.action == lofi_types::PolicyAction::Deny {
-        None
-    } else {
-        policy
-            .steer_rule_for(command)
-            .map(|rule| rule.match_str.clone())
-    };
-    Ok(PolicyExplanation {
-        decision,
-        steer_rule,
-    })
+    Ok(lofi_code::policy::explain::explain(&policy, command))
 }
 
 /// This is the low-level primitive used by [`load_config`]; callers may also
@@ -702,6 +770,126 @@ mod tests {
         let config = load_policy_or_default(&path).unwrap();
         assert_eq!(config.steer.len(), 1);
         assert_eq!(config.steer[0].hint, "Use jj instead.");
+    }
+
+    #[test]
+    fn an_entry_with_the_match_of_a_shipped_rule_turns_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(&path, "[[steer]]\nmatch = \"sleep\"\nenabled = false\n").unwrap();
+        let config = load_policy_or_default(&path).unwrap();
+        assert_eq!(config.steer[0].match_str, "sleep");
+        assert!(!config.steer[0].enabled);
+        let policy = lofi_code::policy::defaults::resolve(&config);
+        assert!(policy
+            .steering_for("sleep 5", lofi_types::SteerTool::Bash)
+            .is_none());
+        assert!(policy
+            .steering_for("claude -p hi", lofi_types::SteerTool::Bash)
+            .is_some());
+    }
+
+    #[test]
+    fn an_entry_with_the_match_of_a_shipped_rule_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(
+            &path,
+            "[[steer]]\nmatch = \"sleep\"\nmode = \"prefix\"\nhint = \"Use lofi.sleep.\"\n",
+        )
+        .unwrap();
+        let config = load_policy_or_default(&path).unwrap();
+        let policy = lofi_code::policy::defaults::resolve(&config);
+        let refused = policy
+            .steering_for("sleep 5", lofi_types::SteerTool::Bash)
+            .unwrap();
+        assert_eq!(refused.rule, "sleep");
+        assert!(refused.message.contains("Use lofi.sleep."), "{refused:?}");
+        // A configured rule matches anywhere; the built-in shape rule does not.
+        assert!(policy
+            .steering_for("sleep 5 && make", lofi_types::SteerTool::Bash)
+            .is_some());
+    }
+
+    #[test]
+    fn an_entry_that_turns_off_no_rule_fails_to_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(&path, "[[steer]]\nmatch = \"sllep\"\nenabled = false\n").unwrap();
+        let text = load_policy_or_default(&path).unwrap_err().to_string();
+        assert!(text.contains("no steering rule named `sllep`"), "{text}");
+        assert!(text.contains("the rules lofi ships"), "{text}");
+        assert!(text.contains("`sleep`"), "{text}");
+        assert!(text.contains("`redirect`"), "{text}");
+    }
+
+    #[test]
+    fn an_entry_that_turns_a_rule_off_sets_no_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(
+            &path,
+            "[[steer]]\nmatch = \"sleep\"\nhint = \"Use lofi.sleep.\"\nenabled = false\n",
+        )
+        .unwrap();
+        let text = load_policy_or_default(&path).unwrap_err().to_string();
+        assert!(text.contains("sets only `match` or `mode`"), "{text}");
+    }
+
+    #[test]
+    fn an_entry_with_no_match_and_no_mode_fails_to_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(&path, "[[steer]]\nenabled = false\n").unwrap();
+        let text = load_policy_or_default(&path).unwrap_err().to_string();
+        assert!(
+            text.contains("needs a `match`, or the `mode` of a rule"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_steer_mode_that_reads_the_line_works_in_no_approval_rule() {
+        for body in [
+            "[[allow]]\nmatch = \"git\"\nmode = \"whole\"\n",
+            "[[ask]]\nmatch = \"git\"\nmode = \"pipe\"\n",
+            "[[deny]]\nmatch = \"git\"\nmode = \"redirect\"\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("policy.toml");
+            std::fs::write(&path, body).unwrap();
+            let text = load_policy_or_default(&path).unwrap_err().to_string();
+            assert!(text.contains("works in `[[steer]]` rules only"), "{text}");
+        }
+    }
+
+    #[test]
+    fn two_steer_entries_with_one_match_fail_to_load() {
+        for body in [
+            "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj.\"\n[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj again.\"\n",
+            "[[steer]]\nmatch = \"git\"\nmode = \"prefix\"\nhint = \"Use jj.\"\n[[steer]]\nmatch = \"git\"\nmode = \"whole\"\nhint = \"Use jj again.\"\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("policy.toml");
+            std::fs::write(&path, body).unwrap();
+            let text = load_policy_or_default(&path).unwrap_err().to_string();
+            assert!(text.contains("define the rule `git`"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_steer_rule_without_a_hint_or_a_match_or_a_mode_fails_to_load() {
+        for (body, needle) in [
+            ("match = \"git\"\nmode = \"prefix\"\n", "needs a `hint`"),
+            ("mode = \"prefix\"\nhint = \"Use jj.\"\n", "needs a `match`"),
+            ("match = \"git\"\nhint = \"Use jj.\"\n", "needs a `mode`"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("policy.toml");
+            std::fs::write(&path, format!("[[steer]]\n{body}")).unwrap();
+            let text = load_policy_or_default(&path).unwrap_err().to_string();
+            assert!(text.contains(needle), "{text}");
+        }
     }
 
     #[tokio::test]

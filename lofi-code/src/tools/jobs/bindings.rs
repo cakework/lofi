@@ -92,8 +92,11 @@ impl BuiltinTools {
             return Err(Error::Tool("jobSpawn: run cancelled".into()));
         }
 
-        // Steering is a bash tool behavior; a job runs its command plain.
-        if let Some(blocked) = self.check_policy(&cmd, false).await {
+        let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(true);
+        if let Some(blocked) = self
+            .check_policy(&cmd, steer, lofi_types::SteerTool::Job)
+            .await
+        {
             return Ok(blocked);
         }
         // A kill can land while the prompt was open; stop before the child

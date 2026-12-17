@@ -82,9 +82,9 @@ fn strip_command_assignments(argv: &mut Vec<String>) {
     argv.drain(..assigned);
 }
 
-const SKIP_SEGMENT: &[&str] = &["for", "case", "select", "in", "done", "fi", "esac"];
+pub(crate) const SKIP_SEGMENT: &[&str] = &["for", "case", "select", "in", "done", "fi", "esac"];
 
-const STRIP_KEYWORDS: &[&str] = &["while", "until", "if", "elif", "do", "then", "else"];
+pub(crate) const STRIP_KEYWORDS: &[&str] = &["while", "until", "if", "elif", "do", "then", "else"];
 
 #[must_use]
 pub fn extract_commands(

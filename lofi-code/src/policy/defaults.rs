@@ -105,8 +105,35 @@ fn entry(match_str: &str, mode: MatchMode) -> CommandEntry {
     }
 }
 
-/// The only built-in rules are the universal denials. A command that no
-/// `[[allow]]` rule matches fails closed to `ask`.
+/// Configured entries in file order, then the shipped rules no entry replaces
+/// or turns off.
+fn steering_rules(configured: &[lofi_types::SteerEntry]) -> Vec<super::steer::SteerRule> {
+    let keys = |enabled: bool| -> Vec<String> {
+        configured
+            .iter()
+            .filter(|entry| entry.enabled == enabled)
+            .filter_map(super::steer::entry_key)
+            .collect()
+    };
+    let disabled = keys(false);
+    let defined: Vec<super::steer::SteerRule> = configured
+        .iter()
+        .filter(|entry| entry.enabled)
+        .filter_map(super::steer::SteerRule::from_entry)
+        .collect();
+    let defined_keys = keys(true);
+    let mut rules = defined;
+    rules.extend(
+        super::steer::builtin_rules()
+            .into_iter()
+            .filter(|rule| !disabled.iter().any(|key| key == rule.name()))
+            .filter(|rule| !defined_keys.iter().any(|key| key == rule.name())),
+    );
+    rules
+}
+
+/// A command with no `[[allow]]` rule fails closed to `ask`; the only
+/// built-in approval rules are the universal denials.
 #[must_use]
 pub fn resolve(config: &lofi_types::ShellPolicyConfig) -> ResolvedPolicy {
     let mut deny = universal_deny();
@@ -119,7 +146,7 @@ pub fn resolve(config: &lofi_types::ShellPolicyConfig) -> ResolvedPolicy {
         allow: config.allow.clone(),
         ask: config.ask.clone(),
         deny,
-        steer: config.steer.clone(),
+        steering: steering_rules(&config.steer),
         wrappers: build_wrapper_map(&wrappers),
         redirects: config.redirects.clone(),
         heredocs: config.heredocs.clone(),
