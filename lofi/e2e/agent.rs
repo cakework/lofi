@@ -223,6 +223,7 @@ fn openai_responses_streams_reasoning_text_and_usage_through_the_tui() {
     assert_eq!(request["include"][0], "reasoning.encrypted_content");
     assert!(requests[0].body.contains("responses prompt marker"));
 
+    fixture.wait_for_event_count("turn_end", 1);
     let transcript = transcript_text(&fixture.events());
     assert!(transcript.contains("responses thinking marker"));
     assert!(transcript.contains("responses answer marker"));
