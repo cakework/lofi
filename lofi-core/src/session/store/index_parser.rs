@@ -798,6 +798,7 @@ fn is_structural_key(key: &str) -> bool {
             | "thinking"
             | "service_tier"
             | "stop_reason"
+            | "status"
             | "format"
             | "kind"
     )
@@ -1016,6 +1017,50 @@ mod tests {
                 panic!("expected turn end");
             };
             assert_eq!(actual, Some(stop_reason));
+        }
+    }
+
+    #[test]
+    fn projection_keeps_todo_status_after_content_budget_is_exhausted() {
+        let source = serde_json::to_vec(&serde_json::json!({
+            "text": "x".repeat(MAX_EXEC_RESULT_BYTES),
+        }))
+        .unwrap();
+        let mut budget = ProjectionBudget::collection();
+        for _ in 0..=MAX_PROJECTED_STRINGS_BYTES / MAX_EXEC_RESULT_BYTES {
+            let mut reader = BufReader::new(Cursor::new(&source));
+            read_projected_value::<serde_json::Value, _>(&mut reader, &mut budget)
+                .unwrap()
+                .unwrap();
+        }
+        for status in [
+            lofi_types::TodoStatus::Pending,
+            lofi_types::TodoStatus::InProgress,
+            lofi_types::TodoStatus::Done,
+            lofi_types::TodoStatus::Skipped,
+            lofi_types::TodoStatus::Failed,
+        ] {
+            let event = lofi_types::SessionEvent {
+                id: "todo".into(),
+                parent_id: None,
+                kind: lofi_types::SessionEventKind::TodoState {
+                    items: vec![lofi_types::TodoItem {
+                        id: 1,
+                        title: "a".into(),
+                        status,
+                        note: None,
+                    }],
+                },
+            };
+            let mut reader = BufReader::new(Cursor::new(serde_json::to_vec(&event).unwrap()));
+            let (_, _, projected) =
+                read_projected_value::<lofi_types::SessionEvent, _>(&mut reader, &mut budget)
+                    .unwrap()
+                    .unwrap();
+            let lofi_types::SessionEventKind::TodoState { items } = projected.kind else {
+                panic!("expected todo state");
+            };
+            assert_eq!(items[0].status, status);
         }
     }
 
