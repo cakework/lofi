@@ -18,36 +18,144 @@ use crate::agent::{ToolCallContext, ToolExecutor};
 const MAX_IN_FLIGHT: usize = 64;
 /// Safe Unix socket path byte ceiling across Linux (108) and macOS (104).
 const MAX_UNIX_SOCKET_BYTES: usize = 96;
+/// The system temp dir prefix for a socket dir whose session path is too long.
+const FALLBACK_SOCKET_DIR: &str = "lofi-mcp-";
+/// A fallback socket dir with no lease file predates the lease, so it is only
+/// collected once it is this old.
+const LEGACY_SOCKET_DIR_AGE: std::time::Duration = std::time::Duration::from_hours(24);
 
 struct SocketLease {
     path: PathBuf,
     owned_dir: Option<PathBuf>,
+    /// Held open so a sweep sees this bridge is still alive.
+    _lease: Option<std::fs::File>,
 }
 
 impl Drop for SocketLease {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         if let Some(dir) = &self.owned_dir {
-            let _ = std::fs::remove_dir(dir);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
 
 fn bind_unix_socket(dir: &Path) -> Result<(UnixListener, SocketLease)> {
     let candidate = dir.join("exec.sock");
-    let (path, owned_dir) = if candidate.as_os_str().len() <= MAX_UNIX_SOCKET_BYTES {
+    if candidate.as_os_str().len() <= MAX_UNIX_SOCKET_BYTES {
         let _ = std::fs::remove_file(&candidate);
-        (candidate, None)
-    } else {
-        let short = uuid::Uuid::new_v4().simple().to_string();
-        let fallback_dir = std::env::temp_dir().join(format!("lofi-mcp-{}", &short[..12]));
-        crate::state::ensure_private_dir(&fallback_dir)?;
-        let path = fallback_dir.join("s");
-        (path, Some(fallback_dir))
+        let listener = UnixListener::bind(&candidate)?;
+        crate::state::ensure_private_file(&candidate)?;
+        return Ok((
+            listener,
+            SocketLease {
+                path: candidate,
+                owned_dir: None,
+                _lease: None,
+            },
+        ));
+    }
+    // The state tree sweep covers the session dirs, not the system temp dir,
+    // so a fallback dir takes a lease of its own: the next session sweep
+    // collects the dirs whose bridge died.
+    let fallback_dir = create_fallback_dir()?;
+    let path = fallback_dir.join("s");
+    let (listener, lease) = match bind_fallback_socket(&fallback_dir, &path) {
+        Ok(bound) => bound,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&fallback_dir);
+            return Err(error);
+        }
     };
-    let listener = UnixListener::bind(&path)?;
-    crate::state::ensure_private_file(&path)?;
-    Ok((listener, SocketLease { path, owned_dir }))
+    Ok((
+        listener,
+        SocketLease {
+            path,
+            owned_dir: Some(fallback_dir),
+            _lease: Some(lease),
+        },
+    ))
+}
+
+/// Make the fallback dir private, retrying a name that is taken: the caller
+/// owns the dir it gets, so a failure after this point may remove it.
+fn create_fallback_dir() -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    loop {
+        let short = uuid::Uuid::new_v4().simple().to_string();
+        let dir = std::env::temp_dir().join(format!("{FALLBACK_SOCKET_DIR}{}", &short[..12]));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Take the lease before the socket exists, so a sweep in another process sees
+/// the dir is claimed while it is still young.
+fn bind_fallback_socket(dir: &Path, path: &Path) -> Result<(UnixListener, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let lease = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(".lease"))?;
+    if let Err(error) = lease.try_lock() {
+        return Err(std::io::Error::other(format!("socket lease: {error}")).into());
+    }
+    let listener = UnixListener::bind(path)?;
+    crate::state::ensure_private_file(path)?;
+    Ok((listener, lease))
+}
+
+/// Remove the fallback socket dirs whose bridge is gone. A live bridge holds
+/// the lease lock, which the kernel drops when its process dies. A dir with no
+/// lease file predates the lease and goes once it is a day old.
+pub(crate) fn collect_abandoned_socket_dirs(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(FALLBACK_SOCKET_DIR)
+        {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join(".lease"))
+        {
+            Ok(lease) if lease.try_lock().is_ok() => {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if entry_is_old(&entry) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+}
+
+fn entry_is_old(entry: &std::fs::DirEntry) -> bool {
+    entry
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age >= LEGACY_SOCKET_DIR_AGE)
 }
 
 struct AbortOnDrop(Vec<tokio::task::AbortHandle>);
@@ -450,7 +558,62 @@ pub async fn run_stdio_proxy() -> Result<()> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{ensure_bridge_executable, Bridge};
+    use super::{
+        collect_abandoned_socket_dirs, ensure_bridge_executable, Bridge, FALLBACK_SOCKET_DIR,
+    };
+
+    fn socket_dir(root: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+        let dir = root.join(format!("{FALLBACK_SOCKET_DIR}{suffix}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_dead_bridge_socket_dir_is_collected() {
+        let root = tempfile::tempdir().unwrap();
+        let dead = socket_dir(root.path(), "aaaaaaaaaaaa");
+        std::fs::File::create(dead.join(".lease")).unwrap();
+        std::fs::write(dead.join("s"), "").unwrap();
+        let foreign = root.path().join("other-socket-dir");
+        std::fs::create_dir_all(&foreign).unwrap();
+
+        collect_abandoned_socket_dirs(root.path());
+
+        assert!(!dead.exists());
+        assert!(foreign.exists());
+    }
+
+    #[test]
+    fn a_live_bridge_socket_dir_is_kept_until_its_lease_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let live = socket_dir(root.path(), "bbbbbbbbbbbb");
+        let lease = std::fs::File::create(live.join(".lease")).unwrap();
+        lease.try_lock().unwrap();
+
+        collect_abandoned_socket_dirs(root.path());
+        assert!(live.exists());
+
+        drop(lease);
+        collect_abandoned_socket_dirs(root.path());
+        assert!(!live.exists());
+    }
+
+    #[test]
+    fn an_old_lease_less_socket_dir_is_collected() {
+        let root = tempfile::tempdir().unwrap();
+        let old = socket_dir(root.path(), "cccccccccccc");
+        let young = socket_dir(root.path(), "dddddddddddd");
+        let two_days = std::time::SystemTime::now() - std::time::Duration::from_hours(48);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(two_days)
+            .unwrap();
+
+        collect_abandoned_socket_dirs(root.path());
+
+        assert!(!old.exists());
+        assert!(young.exists());
+    }
 
     #[tokio::test]
     async fn start_refuses_a_replaced_executable() {

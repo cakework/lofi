@@ -18,4 +18,5 @@ pub use resolve::{constrain_backend_query, BackendFactory, SessionBootstrap};
 pub(crate) use resolve::{parse_query, ParsedQuery};
 pub use session::configured_models;
 
+pub(crate) use mcp::collect_abandoned_socket_dirs;
 pub use mcp::run_stdio_proxy;
