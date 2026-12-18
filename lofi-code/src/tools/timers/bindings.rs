@@ -3,13 +3,14 @@
 //! notices on the session registry, and `lofi.notifyCancel` drops the
 //! caller's pending ones.
 
+use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
 use lofi_error::{Error, Result};
 
-use crate::tools::{wait_for_cancel, BuiltinTools};
+use crate::tools::{wait_for_cancel, BuiltinTools, JobInfo};
 
 /// Longest `lofi.sleep`. A longer pause belongs to `notifyAt`, which wakes
 /// the agent later without holding the exec open.
@@ -27,18 +28,7 @@ const MAX_MESSAGE_CHARS: usize = 500;
 pub(super) const MAX_TIMERS_PER_OWNER: usize = 16;
 
 impl BuiltinTools {
-    /// `lofi.sleep(seconds)`: resolve after `seconds` seconds, observed
-    /// against the run's cancellation flag so a cancelled turn leaves the
-    /// wait at once.
-    ///
-    /// The wait is bounded by the call's clock, so a sleep that outlasts the
-    /// `exec` deadline throws at the wall rather than parking the guest.
-    ///
-    /// # Errors
-    /// Returns [`Error::Tool`] when `seconds` is not a non-negative number
-    /// within [`MAX_SLEEP_SECS`], when the run is cancelled mid-sleep, or when
-    /// the call's time runs out first.
-    pub async fn sleep(&self, seconds: Value) -> Result<Value> {
+    pub async fn sleep(&self, seconds: Value, options: Option<Value>) -> Result<Value> {
         let secs = seconds
             .as_f64()
             .ok_or_else(|| Error::Tool("sleep: 'seconds' must be a number".into()))?;
@@ -53,48 +43,50 @@ impl BuiltinTools {
                 MAX_SLEEP_SECS as u64
             )));
         }
-        let total = Duration::from_secs_f64(secs);
-        if !total.is_zero() {
-            let deadline = tokio::time::Instant::now() + total;
-            // A sleep that outlasts the call's clock would park the guest past
-            // the wall, where the host can only drop it once the grace runs
-            // out. Waking at the wall throws instead, so the guest unwinds on
-            // the instant its budget ended.
-            let wall = self.clock.instant();
-            let cancel = self.cancel.clone();
-            tokio::select! {
-                () = tokio::time::sleep_until(deadline) => {}
-                () = crate::tools::bash::wait_until(wall) => {
-                    return Err(Error::Tool("sleep: the call's time ran out".into()));
-                }
-                () = async {
-                    match &cancel {
-                        Some(cancel) => wait_for_cancel(cancel).await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    return Err(Error::Tool("sleep: run cancelled".into()));
-                }
+        let steer = parse_sleep_options(options)?;
+        let duration = Duration::from_secs_f64(secs);
+        if duration.is_zero() {
+            return Ok(json!({ "ok": true }));
+        }
+        if steer {
+            let live = self.live_work();
+            if !live.jobs.is_empty() || !live.subagents.is_empty() {
+                let refusal =
+                    crate::policy::refusal(&live.refusal_hint(), crate::policy::SLEEP_OPT_OUT);
+                return Err(Error::Tool(refusal));
             }
         }
-        // A sleep that waits out a background job wastes the whole turn:
-        // the completion notice arrives as a new user message once the turn
-        // ends, not while the sleep holds the exec open.
-        let notifying = self
+        let deadline = tokio::time::Instant::now() + duration;
+        // Waking at the call deadline lets the guest unwind before the host drops it.
+        let wall = self.clock.instant();
+        let cancel = self.cancel.clone();
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => {}
+            () = crate::tools::bash::wait_until(wall) => {
+                return Err(Error::Tool("sleep: the call's time ran out".into()));
+            }
+            () = async {
+                match &cancel {
+                    Some(cancel) => wait_for_cancel(cancel).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                return Err(Error::Tool("sleep: run cancelled".into()));
+            }
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    fn live_work(&self) -> LiveWork {
+        let jobs = self
             .session
             .jobs
-            .snapshot()
-            .iter()
-            .filter(|job| job.running && job.notify)
-            .count();
-        let mut result = json!({ "ok": true });
-        if notifying > 0 {
-            result["note"] = json!(format!(
-                "{notifying} background {} still running; the completion notice arrives as a new user message once the turn ends. End the turn instead of sleeping to wait.",
-                if notifying == 1 { "job is" } else { "jobs are" }
-            ));
-        }
-        Ok(result)
+            .running_jobs_owned_by(self.session.job_owner.as_deref());
+        let subagents = self
+            .live_subagents
+            .as_ref()
+            .map_or_default(|live_subagents| live_subagents());
+        LiveWork { jobs, subagents }
     }
 
     /// `lofi.notifyAt(at, message?)`: queue a one-shot wake-up notice for
@@ -193,6 +185,71 @@ impl BuiltinTools {
         };
         self.session.timers.pending_for(Some(owner)) < MAX_TIMERS_PER_OWNER
     }
+}
+
+struct LiveWork {
+    jobs: Vec<JobInfo>,
+    subagents: Vec<String>,
+}
+
+impl LiveWork {
+    /// A job with `notify: false` cannot wake the turn after it ends.
+    fn refusal_hint(&self) -> String {
+        let count = self.jobs.len() + self.subagents.len();
+        let verb = if count == 1 { "is" } else { "are" };
+        let job_name = |job: &JobInfo| format!("job {}", lofi_types::short_id(job.id));
+        let names = self
+            .jobs
+            .iter()
+            .map(&job_name)
+            .chain(self.subagents.iter().map(|id| format!("subagent {id}")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut hint = format!("{names} {verb} still running.");
+        if !self.subagents.is_empty() || self.jobs.iter().any(|job| job.notify) {
+            hint.push_str(" End the turn and let the completion notice wake you.");
+        }
+        let silent_jobs = self
+            .jobs
+            .iter()
+            .filter(|job| !job.notify)
+            .map(job_name)
+            .collect::<Vec<_>>();
+        if !silent_jobs.is_empty() {
+            let (has, sends) = if silent_jobs.len() == 1 {
+                ("has", "sends")
+            } else {
+                ("have", "send")
+            };
+            let _ = write!(
+                hint,
+                " Read the log with lofi.jobRead for {}, which {has} notify: false and {sends} no completion notice.",
+                silent_jobs.join(", "),
+            );
+        }
+        hint
+    }
+}
+
+fn parse_sleep_options(options: Option<Value>) -> Result<bool> {
+    let Some(options) = options else {
+        return Ok(true);
+    };
+    let Some(object) = options.as_object() else {
+        return Err(Error::Tool(
+            "sleep: the second argument must be an object like { steer: false }".into(),
+        ));
+    };
+    let mut steer = true;
+    for (key, value) in object {
+        if key != "steer" {
+            return Err(Error::Tool(format!("sleep: unknown option '{key}'")));
+        }
+        steer = value
+            .as_bool()
+            .ok_or_else(|| Error::Tool("sleep: 'steer' must be true or false".into()))?;
+    }
+    Ok(steer)
 }
 
 fn timer_cap_reached() -> Value {

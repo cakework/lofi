@@ -146,23 +146,26 @@ fn a_new_timer_takes_an_id_above_the_restored_ones() {
 async fn sleep_blocks_for_the_requested_time() {
     let (_dir, tools) = tools();
     let started = std::time::Instant::now();
-    let res = tools.sleep(json!(0.05)).await.unwrap();
+    let res = tools.sleep(json!(0.05), None).await.unwrap();
     assert_eq!(res["ok"], json!(true));
     assert!(
         started.elapsed() >= Duration::from_millis(40),
         "slept too little"
     );
-    assert!(tools.sleep(json!(0)).await.is_ok(), "a zero sleep resolves");
+    assert!(
+        tools.sleep(json!(0), None).await.is_ok(),
+        "a zero sleep resolves"
+    );
 }
 
 #[tokio::test]
 async fn sleep_validates_seconds() {
     let (_dir, tools) = tools();
-    let err = tools.sleep(json!("5s")).await.unwrap_err();
+    let err = tools.sleep(json!("5s"), None).await.unwrap_err();
     assert!(err.to_string().contains("must be a number"), "got: {err}");
-    let err = tools.sleep(json!(-1)).await.unwrap_err();
+    let err = tools.sleep(json!(-1), None).await.unwrap_err();
     assert!(err.to_string().contains("non-negative"), "got: {err}");
-    let err = tools.sleep(json!(1e9)).await.unwrap_err();
+    let err = tools.sleep(json!(1e9), None).await.unwrap_err();
     assert!(err.to_string().contains("at most 86400"), "got: {err}");
 }
 
@@ -183,12 +186,240 @@ async fn sleep_stops_on_run_cancellation() {
     )
     .with_cancel(Some(std::sync::Arc::new(AtomicBool::new(true))));
     let started = std::time::Instant::now();
-    let err = tools.sleep(json!(30)).await.unwrap_err();
+    let err = tools.sleep(json!(30), None).await.unwrap_err();
     assert!(err.to_string().contains("run cancelled"), "got: {err}");
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "cancel did not stop the wait"
     );
+}
+
+fn live_job_tools() -> (tempfile::TempDir, BuiltinTools) {
+    let (dir, mut tools) = tools();
+    let auto: crate::AutoModeFn = std::sync::Arc::new(|_| {
+        Box::pin(async { crate::AutoModeOutcome::Allow { reason: "t".into() } })
+    });
+    std::sync::Arc::make_mut(&mut tools.session).auto_mode = Some(auto);
+    (dir, tools)
+}
+
+async fn spawn_sleeper(tools: &BuiltinTools, notify: bool) -> String {
+    let spawned = tools
+        .job_spawn(json!({ "cmd": "sleep 60", "notify": notify }))
+        .await
+        .unwrap();
+    assert_eq!(spawned["ok"], json!(true), "{spawned}");
+    spawned["id"].as_str().unwrap().to_owned()
+}
+
+async fn assert_sleep_steers(tools: &BuiltinTools, options: Option<Value>) -> String {
+    let err = tools
+        .sleep(json!(1), options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Steering: "), "{err}");
+    err
+}
+
+#[tokio::test]
+async fn a_steered_sleep_names_the_running_job() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let started = std::time::Instant::now();
+    let err = assert_sleep_steers(&tools, None).await;
+    assert!(err.contains(&format!("job {id}")), "{err}");
+    assert!(
+        err.contains("lofi.sleep(seconds, { steer: false })"),
+        "{err}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the steered sleep waited"
+    );
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn steer_false_waits_with_a_running_job() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let started = std::time::Instant::now();
+    let res = tools
+        .sleep(json!(0.05), Some(json!({ "steer": false })))
+        .await
+        .unwrap();
+    assert_eq!(res["ok"], json!(true));
+    assert!(
+        started.elapsed() >= Duration::from_millis(40),
+        "slept too little"
+    );
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_empty_steer_object_steers_like_no_argument() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    assert_sleep_steers(&tools, Some(json!({}))).await;
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+    let res = tools.sleep(json!(0.01), Some(json!({}))).await.unwrap();
+    assert_eq!(res["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn steer_true_steers_like_no_argument() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    assert_sleep_steers(&tools, Some(json!({ "steer": true }))).await;
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_zero_sleep_never_steers() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let res = tools.sleep(json!(0), None).await.unwrap();
+    assert_eq!(res["ok"], json!(true));
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_notifying_job_asks_to_end_the_turn() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, true).await;
+    let err = assert_sleep_steers(&tools, None).await;
+    assert!(
+        err.contains("End the turn and let the completion notice wake you."),
+        "{err}"
+    );
+    assert!(!err.contains("notify: false"), "{err}");
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_silent_job_asks_for_job_read() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let err = assert_sleep_steers(&tools, None).await;
+    assert!(
+        err.contains(&format!("job {id}, which has notify: false")),
+        "{err}"
+    );
+    assert!(err.contains("lofi.jobRead"), "{err}");
+    assert!(!err.contains("End the turn"), "{err}");
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_child_steers_on_the_job_it_owns() {
+    let (_dir, tools) = live_job_tools();
+    let child = tools.clone().with_job_owner(Some("sub-1".to_string()));
+    let id = spawn_sleeper(&child, false).await;
+    let err = assert_sleep_steers(&child, None).await;
+    assert!(err.contains(&format!("job {id}")), "{err}");
+    let res = tools.sleep(json!(0.01), None).await.unwrap();
+    assert_eq!(res["ok"], json!(true));
+    child.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_finished_job_does_not_steer_a_sleep() {
+    let (_dir, tools) = live_job_tools();
+    let spawned = tools
+        .job_spawn(json!({ "cmd": "true", "notify": false }))
+        .await
+        .unwrap();
+    let id = spawned["id"].as_str().unwrap().to_owned();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = tools.job_status(json!({ "id": id })).await.unwrap();
+        if status["state"] != json!("running") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "job {id} did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let res = tools.sleep(json!(0.01), None).await.unwrap();
+    assert_eq!(res["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn a_live_subagent_steers_a_sleep_with_its_id() {
+    let (_dir, tools) = live_job_tools();
+    let tools = tools.with_live_subagents(Some(std::sync::Arc::new(|| vec!["a1b2".to_string()])));
+    let err = assert_sleep_steers(&tools, None).await;
+    assert!(err.contains("subagent a1b2 is still running"), "{err}");
+    assert!(!err.contains("job "), "{err}");
+}
+
+#[tokio::test]
+async fn a_job_and_a_subagent_share_one_refusal() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let tools = tools.with_live_subagents(Some(std::sync::Arc::new(|| vec!["a1b2".to_string()])));
+    let err = assert_sleep_steers(&tools, None).await;
+    assert!(
+        err.contains(&format!("job {id}, subagent a1b2 are still running")),
+        "{err}"
+    );
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_job_owned_by_another_run_does_not_steer_a_sleep() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let child = tools.clone().with_job_owner(Some("sub-1".to_string()));
+    let res = child.sleep(json!(0.01), None).await.unwrap();
+    assert_eq!(res["ok"], json!(true));
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_seconds_never_steer() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    for bad in [json!(-1), json!("5s")] {
+        let err = tools.sleep(bad, None).await.unwrap_err().to_string();
+        assert!(!err.contains("Steering"), "{err}");
+    }
+    tools.job_kill(json!({ "id": id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn sleep_options_reject_any_other_shape() {
+    let (_dir, tools) = live_job_tools();
+    for (options, expected) in [
+        (json!({ "steer": "no" }), "'steer' must be true or false"),
+        (
+            json!({ "steer": false, "force": true }),
+            "unknown option 'force'",
+        ),
+        (json!(1), "must be an object"),
+    ] {
+        let err = tools
+            .sleep(json!(1), Some(options))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn notify_at_is_never_steered_by_a_running_job() {
+    let (_dir, tools) = live_job_tools();
+    let id = spawn_sleeper(&tools, false).await;
+    let res = tools
+        .notify_at(json!("2026-01-01T00:00:00Z"), None)
+        .await
+        .unwrap();
+    assert_eq!(res["ok"], json!(true), "{res}");
+    tools.job_kill(json!({ "id": id })).await.unwrap();
 }
 
 #[tokio::test]

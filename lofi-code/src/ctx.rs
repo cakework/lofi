@@ -67,6 +67,8 @@ pub type SubagentFn = Arc<
         + Sync,
 >;
 
+pub type LiveSubagentsFn = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// Optional `lofi.models` implementation: lists the models available for
 /// `lofi.subagent` overrides. `None` where the host has no registry (nested
 /// subagent sandboxes, tests).
@@ -426,6 +428,7 @@ pub struct ExecCtx {
     /// (nested subagent sandboxes, tests); `lofi.subagent` stays bound and
     /// reports the context as unavailable.
     pub subagent: Option<SubagentFn>,
+    pub live_subagents: Option<LiveSubagentsFn>,
     /// Bash calls the shell policy held back in this call alone, for the
     /// caller to read once the call ends.
     pub refused: crate::policy::RefusalCount,
@@ -446,6 +449,7 @@ impl ExecCtx {
             approval_timeout: None,
             on_job_acquired: None,
             subagent: None,
+            live_subagents: None,
             refused: crate::policy::RefusalCount::default(),
         }
     }
@@ -467,6 +471,7 @@ impl std::fmt::Debug for ExecCtx {
             .field("approve_dir", &self.approve_dir.is_some())
             .field("auto_mode", &self.session.auto_mode.is_some())
             .field("subagent", &self.subagent.is_some())
+            .field("live_subagents", &self.live_subagents.is_some())
             .field("models", &self.session.models.is_some())
             .field("skills_dir", &self.session.skills_dir)
             .finish_non_exhaustive()

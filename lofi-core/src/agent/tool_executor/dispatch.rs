@@ -389,6 +389,13 @@ impl ToolExecutor {
                         >
                 }) as lofi_code::SubagentFn
             });
+            // Nested runs cannot inspect their parent's subagents.
+            let live_subagents: Option<lofi_code::LiveSubagentsFn> =
+                (self.subagent_support.is_some() && self.job_owner.is_none()).then(|| {
+                    let subagents = self.subagents.clone();
+                    Arc::new(move || subagents.running().into_iter().map(|run| run.id).collect())
+                        as lofi_code::LiveSubagentsFn
+                });
             let refused = lofi_code::policy::RefusalCount::default();
             let exec_ctx = ExecCtx {
                 session: self.tool_session(),
@@ -420,6 +427,7 @@ impl ToolExecutor {
                     }),
                 on_job_acquired: on_job_acquired.clone(),
                 subagent: subagent.clone(),
+                live_subagents,
                 refused: refused.clone(),
             };
             let outcome = self
