@@ -742,6 +742,7 @@ fn tidy_state_tree(home: &Path) {
         let _ = repair_private_dir(&dir);
     }
     let _ = collect_abandoned_tmp_dirs(&scratch);
+    crate::backend::collect_abandoned_socket_dirs(&std::env::temp_dir());
     let _ = repair_private_dir(home);
 }
 

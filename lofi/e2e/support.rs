@@ -1059,8 +1059,38 @@ fn temp_root() -> (tempfile::TempDir, PathBuf) {
     (temp, root)
 }
 
+/// End the child when the test process dies, so a killed test run leaves no
+/// orphan. An orphan lofi process keeps the session state dir open, and with
+/// it the pinned image that fills the state filesystem.
+fn die_with_parent() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        #[allow(unsafe_code)]
+        let failed =
+            unsafe { nix::libc::prctl(nix::libc::PR_SET_PDEATHSIG, nix::libc::SIGKILL) } < 0;
+        if failed {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The session state root, next to the build outputs so it shares a filesystem
+/// with the lofi test binary. The exec bridge links the running image onto
+/// that filesystem and copies it onto any other, and a copy of the test build
+/// is hundreds of megabytes. The workspace keeps its own temp dir, because
+/// inside the build tree an enclosing project would join the AGENTS.md walk.
+fn state_root() -> (tempfile::TempDir, PathBuf) {
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&base).unwrap();
+    let temp = tempfile::Builder::new().tempdir_in(&base).unwrap();
+    let root = temp.path().to_path_buf();
+    (temp, root)
+}
+
 pub struct Fixture {
     _root: tempfile::TempDir,
+    _state: tempfile::TempDir,
     pub workspace: PathBuf,
     pub config: PathBuf,
     pub policy: PathBuf,
@@ -1085,8 +1115,8 @@ impl Fixture {
 
     pub fn with_policy(server: &MockServer, policy_text: &str) -> Self {
         let (temp, root) = temp_root();
+        let (state_temp, state) = state_root();
         let workspace = root.join("workspace");
-        let state = root.join("state");
         std::fs::create_dir_all(&workspace).unwrap();
         let config = root.join("config.toml");
         let policy = root.join("policy.toml");
@@ -1094,6 +1124,7 @@ impl Fixture {
         std::fs::write(&policy, policy_text).unwrap();
         Self {
             _root: temp,
+            _state: state_temp,
             workspace,
             config,
             policy,
@@ -1103,8 +1134,8 @@ impl Fixture {
 
     pub fn without_models() -> Self {
         let (temp, root) = temp_root();
+        let (state_temp, state) = state_root();
         let workspace = root.join("workspace");
-        let state = root.join("state");
         std::fs::create_dir_all(&workspace).unwrap();
         let config = root.join("config.toml");
         let policy = root.join("policy.toml");
@@ -1117,6 +1148,7 @@ impl Fixture {
         std::fs::write(&policy, "").unwrap();
         Self {
             _root: temp,
+            _state: state_temp,
             workspace,
             config,
             policy,
@@ -1164,6 +1196,11 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lofi"));
         command.args(args).current_dir(&self.workspace);
         configure_command(&mut command, self);
+        #[allow(unsafe_code)]
+        unsafe {
+            use std::os::unix::process::CommandExt as _;
+            command.pre_exec(die_with_parent);
+        }
         command
     }
 
@@ -2162,6 +2199,7 @@ impl Tui {
             let fd = controlling.as_raw_fd();
             command.pre_exec(move || {
                 nix::unistd::setsid().map_err(std::io::Error::from)?;
+                die_with_parent()?;
                 // `TIOCSCTTY` is a `c_uint` on macOS and a `c_ulong` on Linux;
                 // `ioctl` takes a `c_ulong` request on both.
                 #[cfg(target_os = "macos")]
