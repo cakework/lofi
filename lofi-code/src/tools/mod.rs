@@ -109,6 +109,7 @@ pub(crate) struct BuiltinTools {
     approve_dir: Option<crate::ApproveDirFn>,
     cancel: Option<Arc<AtomicBool>>,
     on_job_acquired: Option<crate::JobAcquireFn>,
+    live_subagents: Option<crate::LiveSubagentsFn>,
     /// Refusals of this exec call alone; the session's count is the run's.
     refused: crate::policy::RefusalCount,
 }
@@ -129,6 +130,7 @@ impl BuiltinTools {
             approve_dir: None,
             cancel: None,
             on_job_acquired: None,
+            live_subagents: None,
             refused: crate::policy::RefusalCount::default(),
         }
     }
@@ -245,6 +247,12 @@ impl BuiltinTools {
     #[must_use]
     pub fn with_on_job_acquired(mut self, hook: Option<crate::JobAcquireFn>) -> Self {
         self.on_job_acquired = hook;
+        self
+    }
+
+    #[must_use]
+    pub fn with_live_subagents(mut self, live_subagents: Option<crate::LiveSubagentsFn>) -> Self {
+        self.live_subagents = live_subagents;
         self
     }
 

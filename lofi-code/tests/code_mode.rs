@@ -792,7 +792,7 @@ async fn job_spawn_returns_immediately_and_completes() {
 }
 
 #[tokio::test]
-async fn sleep_notes_a_running_background_job() {
+async fn sleep_steers_a_running_background_job() {
     let dir = tempfile::tempdir().unwrap();
     let jobs = lofi_code::tools::JobRegistry::new();
     let mut cx = trusted_ctx(dir.path());
@@ -806,12 +806,25 @@ async fn sleep_notes_a_running_background_job() {
     .unwrap();
     let id = spawn.value["id"].as_str().unwrap().to_string();
 
-    let res = exec("return await lofi.sleep(0);", &cx, &ExecOptions::default())
+    let err = exec("return await lofi.sleep(30);", &cx, &ExecOptions::default())
         .await
-        .unwrap();
-    let note = res.value["note"].as_str().unwrap_or_default();
-    assert!(note.contains("completion notice"), "got: {note}");
-    assert!(note.contains("End the turn"), "got: {note}");
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("Steering: "), "got: {msg}");
+    assert!(msg.contains(&format!("job {id}")), "got: {msg}");
+    assert!(
+        msg.contains("lofi.sleep(seconds, { steer: false })"),
+        "got: {msg}"
+    );
+
+    let res = exec(
+        "return await lofi.sleep(0.01, { steer: false });",
+        &cx,
+        &ExecOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.value["ok"], json!(true), "got: {}", res.value);
 
     let _ = exec(
         &format!("return await lofi.jobKill({{ id: '{id}' }});"),
@@ -820,10 +833,14 @@ async fn sleep_notes_a_running_background_job() {
     )
     .await
     .unwrap();
-    let res = exec("return await lofi.sleep(0);", &cx, &ExecOptions::default())
-        .await
-        .unwrap();
-    assert!(res.value.get("note").is_none(), "got: {}", res.value);
+    let res = exec(
+        "return await lofi.sleep(0.01);",
+        &cx,
+        &ExecOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.value["ok"], json!(true), "got: {}", res.value);
 }
 
 #[tokio::test]

@@ -590,7 +590,7 @@ hint = "Use jj instead: jj status, jj diff -s, jj commit."
 tools = ["bash"]
 ```
 
-Lofi formats the refusal as `Steering: {hint}` followed by `Set steer: false to run this command.` on the next line. Precedence runs `deny` over `steer`, and `steer` over `allow` and `ask`, with the first matching `[[steer]]` rule in file order reported.
+Lofi formats a command refusal as `Steering: {hint}` followed by `Set steer: false to run this command.` on the next line. Precedence runs `deny` over `steer`, and `steer` over `allow` and `ask`, with the first matching `[[steer]]` rule in file order reported.
 
 Three modes read the shape of the line instead of its words. `whole` matches when the whole line is one invocation of the program `match` names, with any arguments and no operator, redirect, or group. `pipe` matches when a pipeline's last stage starts with `match`. `redirect` matches when the command writes by redirect to a file that nothing else in the command reads, and needs no `match`. These modes work in `[[steer]]` rules only.
 

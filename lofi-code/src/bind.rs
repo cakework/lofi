@@ -527,9 +527,10 @@ fn bind_time_tools<'js>(
         "sleep",
         Function::new(
             ctx.clone(),
-            Async(move |seconds: Value| {
+            Async(move |seconds: Value, options: Opt<Value>| {
                 let t = t.clone();
                 let args = js_to_json(&seconds);
+                let options = options.0.as_ref().map(js_to_json);
                 let label = cap_first_line(&format!("sleep {args}"), 120);
                 async move {
                     let id = t.next_tool_id();
@@ -538,7 +539,7 @@ fn bind_time_tools<'js>(
                         name: "sleep".into(),
                         args: label,
                     });
-                    let res = t.sleep(args).await;
+                    let res = t.sleep(args, options).await;
                     let (result, is_error) = tool_preview(&res);
                     t.emit(ToolEvent::End {
                         id,

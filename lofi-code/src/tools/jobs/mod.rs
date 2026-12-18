@@ -610,6 +610,14 @@ impl JobRegistry {
             .count()
     }
 
+    #[must_use]
+    pub fn running_jobs_owned_by(&self, owner: Option<&str>) -> Vec<JobInfo> {
+        let mut running =
+            self.collect(|job| job.owner.as_deref() == owner && !job.state.is_terminal());
+        running.reverse();
+        running
+    }
+
     /// Kill every running job owned by one subagent run, silently: notices
     /// are disabled first so the parent session is not spammed with one
     /// "cancelled" notice per owned job. Returns the killed ids.

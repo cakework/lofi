@@ -253,14 +253,17 @@ Send one named key to a tty job.
 
 **Returns:** `{ ok, id, key }`. An unknown valid-format `id` returns `{ ok: false, error }`. Throws a JS exception if the job is not a tty job, is not running, `key` is unknown, or the PTY input buffer is full.
 
-## lofi.sleep(seconds)
+## lofi.sleep(seconds, options?)
 
-Wait inside `exec` for `seconds` seconds (fractions allowed). Observes run cancellation and the enclosing `exec` deadline. For pauses over `86400` s (1 day), use `notifyAt` and end the turn. Do not sleep to wait for a background job — rely on its completion notice instead.
+Wait inside `exec` for `seconds` seconds (fractions allowed). The wait observes run cancellation and the enclosing `exec` deadline. For pauses over `86400` s (1 day), use `notifyAt` and end the turn. End the turn to receive a background job's completion notice.
+
+If the run that called `lofi.sleep` still has a background job or a subagent running, the call throws a `Steering:` refusal and does not wait. The refusal shows the job ids and subagent ids, for example `job 3, subagent a1b2`. End the turn to get the completion notice. For a job with `notify: false`, call `lofi.jobRead` to read its log. A run steers on the jobs and subagents that it started, so a child subagent can sleep while the jobs of its parent run. `[[steer]]` rules apply to `bash` and `jobSpawn`.
 
 **Parameters:**
-- `seconds` (number, required) — non-negative wait duration up to `86400`; `0` resolves at once.
+- `seconds` (number, required) — non-negative wait duration up to `86400`; `0` resolves at once and never steers.
+- `options` (object, optional) — `{ steer: boolean }`, default `{ steer: true }`. `steer: false` waits even when live work exists. Any other key, or a `steer` that is not a boolean, is an error.
 
-**Returns:** `{ ok, note? }`. Includes `note` when notifying background jobs are currently running. Throws on invalid `seconds`, run cancellation, or `exec` timeout.
+**Returns:** `{ ok: true }`. Throws on invalid `seconds`, invalid `options`, a steered wait with live work, run cancellation, or `exec` timeout.
 
 ## lofi.notifyAt(at, message?)
 
