@@ -1102,6 +1102,51 @@ async fn a_chat_model_still_builds_the_chat_gate() {
 }
 
 #[tokio::test]
+async fn a_child_evaluator_uses_the_resolved_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server) = super::subagent::sse_server_requiring_bearer(
+        "sk-eval",
+        r#"{"risk":"low","reason":"within scope"}"#,
+    )
+    .await;
+    let _url = crate::test_env::capture_env("LOFI_TEST_EVAL_URL");
+    std::env::set_var("LOFI_TEST_EVAL_URL", format!("http://{addr}"));
+
+    let mut config = auto_mode_config("chat/haiku");
+    let provider = config.providers.get_mut("chat").unwrap();
+    provider.base_url = Some("$LOFI_TEST_EVAL_URL".to_string());
+    provider.api_key = Some("sk-eval".to_string());
+
+    let executor = ToolExecutor::new(dir.path(), &lofi_types::Config::default(), &[]).unwrap();
+    let mut executor = crate::agent::auto_mode::configure(executor, &config, &[])
+        .await
+        .unwrap();
+    assert!(executor.auto_mode.is_some());
+
+    // The shared session catalog is built from the unresolved config, the way
+    // BackendFactory::new builds it, so its provider still holds the raw
+    // $LOFI_TEST_EVAL_URL text.
+    let shared = crate::models::ModelRegistry::load(&config).unwrap();
+    let support =
+        crate::agent::subagent::SubagentSupport::new(shared, config, dir.path().to_path_buf());
+    crate::agent::subagent::isolate_auto_mode(&mut executor, &support);
+    let Some(gate) = executor.auto_mode.clone() else {
+        panic!("the child keeps an evaluator");
+    };
+
+    let outcome = gate(query("cargo test")).await;
+    assert!(
+        matches!(outcome, AutoModeOutcome::Allow { .. }),
+        "{outcome:?}"
+    );
+    let head = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .unwrap_or_else(|_| panic!("the child evaluator must call the resolved endpoint"))
+        .unwrap();
+    assert!(head.contains("authorization: bearer sk-eval"), "{head}");
+}
+
+#[tokio::test]
 async fn a_decision_model_named_as_the_chat_stage_is_a_config_error() {
     let config = auto_mode_config("typesafe/jev-latest");
     let dir = tempfile::tempdir().unwrap();

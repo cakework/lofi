@@ -253,7 +253,7 @@ thinking_levels = ["low", "medium", "high"]
 
 ### Remote model discovery
 
-Enabling `[providers.<name>.auto_models]` fetches an OpenAI-style model list when that provider is resolved and merges entries with `[providers.<name>.models]`. When an identifier appears in both sources, static fields override discovered fields while omitted static fields keep discovered values. Lofi caches fetched catalogs in `$XDG_STATE_HOME/lofi/discovery.json` and reuses stale cache entries if a later fetch fails. During discovery, Lofi also inspects `supported_parameters` on each remote model. It sets `reasoning = true` when `"reasoning"` appears and `supports_image = true` when `"image"` appears.
+Enabling `[providers.<name>.auto_models]` fetches an OpenAI-style model list when that provider is resolved and merges entries with `[providers.<name>.models]`. When an identifier appears in both sources, static fields override discovered fields while omitted static fields keep discovered values. Lofi caches fetched catalogs in `$XDG_STATE_HOME/lofi/discovery.json` and reuses stale cache entries if a later fetch fails. A discovered entry stores no endpoint: Lofi builds each model's endpoint from the provider `base_url` and the model's `api_type`, so a `base_url` change applies on the next launch without a refetch. During discovery, Lofi also inspects `supported_parameters` on each remote model. It sets `reasoning = true` when `"reasoning"` appears and `supports_image = true` when `"image"` appears.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |

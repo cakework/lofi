@@ -41,6 +41,7 @@ pub async fn configure(
     else {
         executor.auto_mode = None;
         executor.auto_mode_config = None;
+        executor.auto_mode_registry = None;
         executor.invalidate_session();
         return Ok(executor);
     };
@@ -102,6 +103,7 @@ pub(super) fn attach(
     else {
         executor.auto_mode = None;
         executor.auto_mode_config = None;
+        executor.auto_mode_registry = None;
         executor.invalidate_session();
         return Ok(());
     };
@@ -164,6 +166,7 @@ pub(super) fn attach(
         &hints,
     ));
     executor.auto_mode_config = Some(std::sync::Arc::new(config.clone()));
+    executor.auto_mode_registry = Some(std::sync::Arc::new(registry.clone()));
     executor.invalidate_session();
     Ok(())
 }
@@ -238,6 +241,7 @@ fn attach_decision(
     };
     executor.auto_mode = Some(gate);
     executor.auto_mode_config = Some(std::sync::Arc::new(config.clone()));
+    executor.auto_mode_registry = Some(std::sync::Arc::new(registry.clone()));
     executor.invalidate_session();
     Ok(())
 }
