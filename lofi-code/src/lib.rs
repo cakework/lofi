@@ -33,9 +33,10 @@ pub use ctx::{
     AutoModeOutcome, AutoModeQuery, ConfirmFn, ConfirmPrompt, ConfirmReason, DirApproval, ExecCtx,
     ExecImage, ExecOptions, ExecResult, GrantedDir, JobAcquireFn, JobRelease, JobReleaseFn,
     LiveSubagentsFn, ModelsFn, RecallFn, ResultFn, SubagentFn, SubagentOp, ToolEvent, ToolSession,
-    DEFAULT_GUEST_TIMEOUT,
+    WorkspaceFiles, WorkspaceFilesFn, DEFAULT_GUEST_TIMEOUT,
 };
 pub use run::exec;
 pub use tools::fs::canonicalize_up;
+pub use tools::fs::workspace_files;
 pub use tools::BashEnv;
 pub use worker::ExecWorker;

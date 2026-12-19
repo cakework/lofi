@@ -449,6 +449,7 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
 
     let (picker_load_tx, mut picker_load_rx) = tokio::sync::mpsc::unbounded_channel();
     app.picker_load_tx = Some(picker_load_tx);
+    app.request_workspace_files();
     let (lifecycle_tx, mut lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
     app.lifecycle_tx = Some(lifecycle_tx);
     let mut current_run: Option<RunHandle> = None;
@@ -562,6 +563,7 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                             settled = program_status::Settled::failed(text);
                         }
                         app.run_finished();
+                        app.request_workspace_files();
                         app.debug_sample(if was_user_shell { "user_shell_settled" } else { "agent_settled" });
                         if !app.should_quit {
                             if was_user_shell {
@@ -714,6 +716,9 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                                         app.clear_subagents();
                                     }
                                     app.executor = Some(executor);
+                                    if app.workspace_files.is_none() {
+                                        app.request_workspace_files();
+                                    }
                                     if subagents_changed {
                                         subagent_notice_rx = app
                                             .subagents()

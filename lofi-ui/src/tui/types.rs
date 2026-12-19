@@ -553,4 +553,5 @@ pub(crate) enum PickerLoad {
         generation: u64,
         error: String,
     },
+    WorkspaceFiles(Option<Arc<lofi_core::WorkspaceFiles>>),
 }

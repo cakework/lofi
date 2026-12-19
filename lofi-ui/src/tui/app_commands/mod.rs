@@ -3,6 +3,7 @@
 use super::*;
 
 mod background;
+mod files;
 mod jobs;
 mod modal;
 mod resume;

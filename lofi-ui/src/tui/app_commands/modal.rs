@@ -488,6 +488,33 @@ impl App {
     }
 
     pub(in crate::tui) fn handle_popover_key(&mut self, k: &KeyEvent) -> bool {
+        if self.prompt.file_complete.is_some() {
+            let len = self
+                .prompt
+                .file_complete
+                .as_ref()
+                .map_or(0, |popover| popover.len());
+            return match k.code {
+                KeyCode::Enter | KeyCode::Tab => {
+                    self.file_complete_accept();
+                    true
+                }
+                KeyCode::BackTab if len == 1 => {
+                    self.file_complete_accept();
+                    true
+                }
+                KeyCode::Esc => {
+                    self.prompt.file_complete_dismissed = self.file_complete_token();
+                    self.prompt.file_complete = None;
+                    true
+                }
+                _ => self
+                    .prompt
+                    .file_complete
+                    .as_mut()
+                    .is_some_and(|popover| popover.handle_nav_key(k, false)),
+            };
+        }
         let Some(len) = self.prompt.slash_complete.as_ref().map(PickerList::len) else {
             return false;
         };

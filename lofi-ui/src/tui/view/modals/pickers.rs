@@ -219,19 +219,21 @@ pub(in crate::tui::view) fn render_picker(
     }
 }
 
-pub(in crate::tui::view) fn render_slash_complete(f: &mut Frame, area: Rect, app: &App) {
+/// Draw an autocomplete popover above the prompt box. Both the slash and
+/// file popovers share this frame, anchor, scrolling, and help row.
+fn render_autocomplete_popover<'a, T>(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    picker: &'a PickerList<T>,
+    row_w: usize,
+    help_text: &str,
+    item_line: impl Fn(&'a T) -> Line<'a>,
+) {
     use ratatui::widgets::ListState;
-    let Some(sc) = &app.prompt.slash_complete else {
-        return;
-    };
     let t = app.theme;
-    let n_max = sc.len().min(8);
-    let row_w = SLASH_COMMANDS
-        .iter()
-        .map(|(cmd, desc)| prim::width(cmd) + 2 + prim::width(desc))
-        .max()
-        .unwrap_or(20);
-    let help_w = prim::width(" ↑/↓ navigate  enter complete  esc close ");
+    let n_max = picker.len().min(8);
+    let help_w = prim::width(help_text);
     let w = u16::try_from(row_w.max(help_w) + 4)
         .unwrap_or(40)
         .min(area.width);
@@ -252,20 +254,23 @@ pub(in crate::tui::view) fn render_slash_complete(f: &mut Frame, area: Rect, app
         .y
         .saturating_add(u16::try_from(cursor_row).unwrap_or(u16::MAX));
     // Border and bottom hint consume three rows; autocomplete deliberately
-    // has no title so the first interior row is immediately useful.
+    // has no title so the first interior row is immediately useful. Drop the
+    // help row before giving up, so a short terminal still shows candidates.
     let avail_above = cursor_screen_y.saturating_sub(area.y) as usize;
-    let n = n_max.min(avail_above.saturating_sub(3));
-    if n == 0 {
+    let show_help = avail_above >= 4;
+    let chrome = if show_help { 3 } else { 2 };
+    if avail_above <= chrome {
         return;
     }
-    let frame_h = u16::try_from(n + 3).unwrap_or(11);
+    let n = n_max.min(avail_above - chrome);
+    let frame_h = u16::try_from(n + chrome).unwrap_or(11);
     let popup_y = cursor_screen_y.saturating_sub(frame_h);
     let popup_x = cursor_screen_x.min(area.right().saturating_sub(w));
     let popup = Rect::new(popup_x, popup_y, w, frame_h);
     f.render_widget(Clear, popup);
     let block = rich_modal_block(t);
     let inner = block.inner(popup);
-    let help_h = inner.height.min(1);
+    let help_h = if show_help { inner.height.min(1) } else { 0 };
     let content_rows = Rect::new(
         inner.x,
         inner.y,
@@ -279,47 +284,97 @@ pub(in crate::tui::view) fn render_slash_complete(f: &mut Frame, area: Rect, app
         help_h,
     );
     f.render_widget(block, popup);
-    render_modal_help_line(
-        f,
-        help,
-        modal_help(t, " ↑/↓ navigate  enter complete  esc close "),
-    );
-    let total = sc.len();
-    let need_sb = total > content_rows.height as usize;
+    if show_help {
+        render_modal_help_line(f, help, modal_help(t, help_text));
+    }
+    let total = picker.len();
+    let view_h = content_rows.height as usize;
+    let need_sb = total > view_h;
     let scroll_area = modal_scroll_area(content_rows);
     let content = scroll_area.content;
-    let cmd_style = t.text_style();
-    let desc_style = t.subtle_style();
-    let items: Vec<ListItem> = sc
-        .items
+    // Build only the visible slice. The popover shows at most eight rows, so
+    // making all 200 candidates into list items wastes work every frame.
+    let mut start = picker.scroll_offset.get().min(total.saturating_sub(1));
+    let selected = picker.selected.min(total.saturating_sub(1));
+    if total > 0 && view_h > 0 {
+        if selected >= start + view_h {
+            start = selected + 1 - view_h;
+        } else if selected < start {
+            start = selected;
+        }
+    }
+    let start = start.min(total.saturating_sub(view_h));
+    let end = (start + view_h).min(total);
+    let items: Vec<ListItem> = picker.items[start..end]
         .iter()
-        .map(|&idx| {
-            let (cmd, desc) = SLASH_COMMANDS[idx];
-            ListItem::new(Line::from(vec![
-                Span::styled(cmd.to_string(), cmd_style),
-                Span::styled(format!("  {desc}"), desc_style),
-            ]))
-        })
+        .map(|item| ListItem::new(item_line(item)))
         .collect();
     let list = List::new(items)
         .style(t.text_style())
         .highlight_style(t.selected_item_style());
     let mut state = ListState::default()
-        .with_offset(sc.scroll_offset.get())
-        .with_selected((!sc.is_empty()).then_some(sc.selected));
+        .with_offset(0)
+        .with_selected((end > start).then_some(selected - start));
     f.render_stateful_widget(list, content, &mut state);
-    sc.scroll_offset.set(state.offset());
+    let offset = start + state.offset();
+    picker.scroll_offset.set(offset);
     if need_sb {
         prim::render_scrollbar(
             f,
             scroll_area.gutter,
-            state.offset(),
-            content_rows.height as usize,
+            offset,
+            view_h,
             total,
             t.subtle,
             t.user,
         );
     }
+}
+
+pub(in crate::tui::view) fn render_slash_complete(f: &mut Frame, area: Rect, app: &App) {
+    let Some(sc) = &app.prompt.slash_complete else {
+        return;
+    };
+    let row_w = SLASH_COMMANDS
+        .iter()
+        .map(|(cmd, desc)| prim::width(cmd) + 2 + prim::width(desc))
+        .max()
+        .unwrap_or(20);
+    render_autocomplete_popover(
+        f,
+        area,
+        app,
+        sc,
+        row_w,
+        " ↑/↓ navigate  enter complete  esc close ",
+        |&idx| {
+            let (cmd, desc) = SLASH_COMMANDS[idx];
+            let t = app.theme;
+            Line::from(vec![
+                Span::styled(cmd, t.text_style()),
+                Span::styled(format!("  {desc}"), t.subtle_style()),
+            ])
+        },
+    );
+}
+
+pub(in crate::tui::view) fn render_file_complete(f: &mut Frame, area: Rect, app: &App) {
+    let Some(fc) = &app.prompt.file_complete else {
+        return;
+    };
+    let row_w = fc.row_width;
+    let help_text = if app
+        .workspace_files
+        .as_ref()
+        .is_some_and(|files| files.truncated)
+    {
+        " ↑/↓ navigate  tab/enter complete  esc close  list capped "
+    } else {
+        " ↑/↓ navigate  tab/enter complete  esc close "
+    };
+    render_autocomplete_popover(f, area, app, fc, row_w, help_text, |path| {
+        Line::from(Span::styled(path.as_str(), app.theme.text_style()))
+    });
 }
 
 pub(in crate::tui::view) fn render_model_picker(

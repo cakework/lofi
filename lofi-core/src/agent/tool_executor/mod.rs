@@ -85,6 +85,8 @@ pub struct ToolExecutor {
     pub(in crate::agent) subagent_support: Option<SubagentSupport>,
     /// `lofi.models` hook, `None` where the host has no model registry.
     pub(in crate::agent) models: Option<lofi_code::ModelsFn>,
+    /// Snapshots the workspace file list for the `@` prompt completion.
+    pub(in crate::agent) workspace_files: Option<lofi_code::WorkspaceFilesFn>,
     pub(in crate::agent) session_cache: Arc<std::sync::OnceLock<Arc<lofi_code::ToolSession>>>,
 }
 
@@ -123,6 +125,10 @@ impl ToolExecutor {
         exec.image = config.image;
         exec.grants = super::granted_dirs(&config.permissions);
         exec.memory = state::WorkspaceMemory::open(root).ok().map(Into::into);
+        let walk_root = exec.root.clone();
+        exec.workspace_files = Some(Arc::new(move || {
+            lofi_code::workspace_files(&walk_root).ok().map(Arc::new)
+        }));
         Ok(exec)
     }
 
@@ -163,6 +169,7 @@ impl ToolExecutor {
             subagents: SubagentRegistry::with_ids(ids),
             subagent_support: None,
             models: None,
+            workspace_files: None,
             session_cache: Arc::new(std::sync::OnceLock::new()),
         }
     }
@@ -224,6 +231,16 @@ impl ToolExecutor {
     #[must_use]
     pub fn subagents(&self) -> SubagentRegistry {
         self.subagents.clone()
+    }
+
+    /// The workspace file list for the `@` prompt completion. The walk runs
+    /// on a blocking thread, so a caller never blocks the UI loop.
+    pub async fn workspace_files(&self) -> Option<Arc<lofi_code::WorkspaceFiles>> {
+        let hook = self.workspace_files.clone()?;
+        tokio::task::spawn_blocking(move || hook())
+            .await
+            .ok()
+            .flatten()
     }
 
     /// The allowed-paths view the /paths dialog reads and edits.

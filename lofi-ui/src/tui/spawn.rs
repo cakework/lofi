@@ -361,6 +361,7 @@ pub(super) fn restore_queued_prompts(app: &mut App) {
     app.prompt.cursor = app.prompt.text.len();
     app.prompt.history_idx = None;
     app.refresh_slash_complete();
+    app.refresh_file_complete();
 }
 
 pub(super) fn interrupt_run(app: &mut App, current_run: &mut Option<RunHandle>) {

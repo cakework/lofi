@@ -37,7 +37,7 @@ pub use lofi_code::tools::{
     JobAttributes, JobColor, JobInfo, JobNotice, JobRegistry, JobScreen, JobScreenLine, JobSpan,
     JobStyle, TimerInfo, TimerRegistry, TodoPatch, TodoRegistry,
 };
-pub use lofi_code::ConfirmReason;
+pub use lofi_code::{ConfirmReason, WorkspaceFiles, WorkspaceFilesFn};
 pub use lofi_error::{Error, Result};
 pub use lofi_types::{
     BashApprovalMode, CompactBlock, CompactionHook, SummarySection, TodoItem, TodoStatus,

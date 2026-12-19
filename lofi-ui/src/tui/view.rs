@@ -21,10 +21,10 @@ mod markdown;
 mod modals;
 pub(super) mod prim;
 use modals::{
-    render_background_modal, render_confirm_modal, render_info_modal, render_model_picker,
-    render_paths_picker, render_picker, render_policy_picker, render_service_picker,
-    render_slash_complete, render_theme_picker, render_thinking_picker, render_todo_modal,
-    render_tree_picker,
+    render_background_modal, render_confirm_modal, render_file_complete, render_info_modal,
+    render_model_picker, render_paths_picker, render_picker, render_policy_picker,
+    render_service_picker, render_slash_complete, render_theme_picker, render_thinking_picker,
+    render_todo_modal, render_tree_picker,
 };
 
 #[allow(unused_imports)] // used by tests and render harnesses
@@ -135,7 +135,9 @@ pub(crate) fn render(f: &mut Frame, app: &mut App) {
     if let Some(r) = rects[7] {
         render_debug_bar(f, r, app);
     }
-    if app.prompt.slash_complete.is_some() {
+    if app.prompt.file_complete.is_some() {
+        render_file_complete(f, area, app);
+    } else if app.prompt.slash_complete.is_some() {
         render_slash_complete(f, area, app);
     }
     match app.modal.as_ref() {

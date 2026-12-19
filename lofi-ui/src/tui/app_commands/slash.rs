@@ -124,6 +124,7 @@ impl App {
             .and_then(|sc| sc.current())
             .and_then(|&idx| candidates.iter().position(|&c| c == idx));
         let selected = prev.unwrap_or(0);
+        self.prompt.file_complete = None;
         self.prompt.slash_complete = Some(SlashComplete::new(candidates, selected));
     }
 

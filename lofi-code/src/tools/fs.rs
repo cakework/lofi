@@ -473,11 +473,11 @@ pub(super) fn walk_files_capped(
         })
     });
     *visited = caps.visited.load(std::sync::atomic::Ordering::Relaxed);
-    let collected = match collected.lock() {
+    let mut collected = match collected.lock() {
         Ok(c) => c,
         Err(poisoned) => poisoned.into_inner(),
     };
-    out.extend(collected.iter().cloned());
+    out.extend(std::mem::take(&mut *collected));
     Ok(caps.limit() != WalkLimit::Complete)
 }
 
@@ -541,12 +541,108 @@ pub(super) fn find_walk(
         })
     });
     *visited = caps.visited.load(std::sync::atomic::Ordering::Relaxed);
-    let collected = match collected.lock() {
+    let mut collected = match collected.lock() {
         Ok(c) => c,
         Err(poisoned) => poisoned.into_inner(),
     };
-    hits.extend(collected.iter().cloned());
+    hits.extend(std::mem::take(&mut *collected));
     Ok(caps.limit())
+}
+
+/// Snapshot of the workspace's regular files for `@` completion: relative,
+/// sorted, and filtered by the same ignore and hidden rules as
+/// `find`/`grep`. `truncated` is true when a walk ceiling stopped the scan.
+/// # Errors
+/// Returns the walker's error when the root cannot be canonicalized.
+pub fn workspace_files(root: &Path) -> Result<crate::WorkspaceFiles> {
+    workspace_files_with_limits(root, MAX_WORKSPACE_FILES, MAX_WORKSPACE_VISITED)
+}
+
+pub(super) fn workspace_files_with_limits(
+    root: &Path,
+    max_files: usize,
+    max_visited: usize,
+) -> Result<crate::WorkspaceFiles> {
+    if !root.is_dir() {
+        return Ok(crate::WorkspaceFiles::default());
+    }
+    let guard = Arc::new(WalkGuard::new(root)?);
+    let caps = Arc::new(WalkCaps::new(usize::MAX, max_visited));
+    let collected = Arc::new(std::sync::Mutex::new(Vec::new()));
+    build_walk(root, &guard, true).build_parallel().run(|| {
+        let caps = Arc::clone(&caps);
+        let collected = Arc::clone(&collected);
+        Box::new(move |entry| {
+            let Ok(entry) = entry else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return caps.tally(0);
+            }
+            let mut hits = 0usize;
+            if let Ok(rel) = entry.path().strip_prefix(root) {
+                let rel = rel.to_string_lossy().into_owned();
+                let mut collected = match collected.lock() {
+                    Ok(c) => c,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                collected.push(rel);
+                hits = collected.len();
+            }
+            caps.tally(hits)
+        })
+    });
+    let mut collected = match collected.lock() {
+        Ok(c) => c,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut paths = std::mem::take(&mut *collected);
+    drop(collected);
+    // A parallel walk that hit the visit cap kept whichever entries arrived
+    // first. Repeat it in path order so the snapshot set is stable.
+    if caps.limit() != WalkLimit::Complete {
+        drop(paths);
+        return Ok(workspace_files_ordered(
+            root,
+            &guard,
+            max_files,
+            max_visited,
+        ));
+    }
+    paths.sort();
+    let truncated = paths.len() > max_files;
+    paths.truncate(max_files);
+    paths.shrink_to_fit();
+    Ok(crate::WorkspaceFiles { paths, truncated })
+}
+
+fn workspace_files_ordered(
+    root: &Path,
+    guard: &Arc<WalkGuard>,
+    max_files: usize,
+    max_visited: usize,
+) -> crate::WorkspaceFiles {
+    let mut paths = Vec::new();
+    let mut visited = 0usize;
+    let mut truncated = false;
+    for entry in build_walk(root, guard, true).build() {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if visited >= max_visited || paths.len() >= max_files {
+            truncated = true;
+            break;
+        }
+        visited += 1;
+        if entry.file_type().is_some_and(|ft| ft.is_file()) {
+            if let Ok(rel) = entry.path().strip_prefix(root) {
+                paths.push(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+    paths.sort();
+    paths.shrink_to_fit();
+    crate::WorkspaceFiles { paths, truncated }
 }
 
 /// Returns `(regex, case_insensitive, context_lines, filtered)`. `filtered`

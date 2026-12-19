@@ -12,9 +12,9 @@ pub(super) use background::render_background_modal;
 pub(super) use confirm::render_confirm_modal;
 pub(super) use info::render_info_modal;
 pub(super) use pickers::{
-    render_model_picker, render_paths_picker, render_picker, render_policy_picker,
-    render_service_picker, render_slash_complete, render_theme_picker, render_thinking_picker,
-    render_todo_modal, render_tree_picker,
+    render_file_complete, render_model_picker, render_paths_picker, render_picker,
+    render_policy_picker, render_service_picker, render_slash_complete, render_theme_picker,
+    render_thinking_picker, render_todo_modal, render_tree_picker,
 };
 
 /// Shared modal chrome: the terminal's default background, one-cell

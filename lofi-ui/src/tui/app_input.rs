@@ -32,6 +32,10 @@ pub(crate) struct PromptEditor {
     /// appends to the kill ring instead of replacing it.
     pub(crate) last_kill_was_kill: bool,
     pub(crate) slash_complete: Option<SlashComplete>,
+    pub(crate) file_complete: Option<FileComplete>,
+    /// The token range the user dismissed with Esc, so a snapshot or cursor
+    /// move cannot reopen the popover on the same text.
+    pub(crate) file_complete_dismissed: Option<(usize, usize)>,
     layout_cache: RefCell<Option<CachedPromptLayout>>,
 }
 
@@ -394,5 +398,7 @@ impl App {
         self.prompt.cursor = 0;
         self.prompt.history_idx = None;
         self.prompt.slash_complete = None;
+        self.prompt.file_complete = None;
+        self.prompt.file_complete_dismissed = None;
     }
 }
