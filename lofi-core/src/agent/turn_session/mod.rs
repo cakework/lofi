@@ -261,7 +261,17 @@ pub async fn run(
             // precedes the first tool of the turn, which the next statement
             // starts.
             if let Some(support) = executor.subagent_support() {
-                subagents.rehydrate(backend, &support);
+                // Restoring resolves credentials, so an interrupt must not wait
+                // it out. Dropping it is safe: the entries are inserted after
+                // the scan, so the next turn retries.
+                tokio::select! {
+                    biased;
+                    () = io.cancel().wait() => {}
+                    () = subagents.rehydrate(backend, &support) => {}
+                }
+                if io.cancel().is_cancelled() {
+                    break 'turn Ok(TurnOutcome::Cancelled);
+                }
             }
         }
         if let Some(message) = recovery_round_exceeded(&mut recovery_rounds) {

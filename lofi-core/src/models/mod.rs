@@ -925,9 +925,35 @@ mod tests {
         assert_eq!(models[0].1.api_type.as_deref(), Some("anthropic-messages"));
         assert_eq!(models[0].1.thinking_levels, vec![ThinkingLevel::Medium]);
         assert!(models[0].1.reasoning.unwrap_or(false));
+        // The endpoint is left unset: the registry builds it from the provider
+        // config, so a cached entry cannot pin an old base_url.
+        assert_eq!(models[0].1.base_url, None);
+    }
+
+    #[test]
+    fn load_with_cache_resolves_a_cached_model_from_the_current_provider_base_url() {
+        let mut p = pcfg(Api::AnthropicMessages, IndexMap::new());
+        p.auto_models = Some(auto_models(&[]));
+        let mut providers = IndexMap::new();
+        providers.insert("anthropic".to_string(), p);
+        let cfg = config_with(providers);
+
+        let mut stale = mc_named("claude-opus-4", "Claude Opus 4").1;
+        stale.base_url = Some("https://old.example.com/v1/messages".to_string());
+        let cache: HashMap<String, CachedDiscovery> = HashMap::from([(
+            "anthropic".to_string(),
+            CachedDiscovery {
+                fetched_at: auto::now_ms(),
+                entries: vec![("claude-opus-4".to_string(), stale)],
+            },
+        )]);
+
+        let reg = with_discovery_cache(&cache, || ModelRegistry::load_with_cache(&cfg)).unwrap();
+        let model = reg.resolve("anthropic/claude-opus-4").unwrap();
         assert_eq!(
-            models[0].1.base_url.as_deref(),
-            Some("https://api.example.com/v1/messages")
+            model.base_url.as_deref(),
+            Some("https://api.example.com/v1/messages"),
+            "a cached endpoint must not outlive the provider base_url it came from"
         );
     }
 

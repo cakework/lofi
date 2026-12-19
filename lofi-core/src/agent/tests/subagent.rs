@@ -1253,7 +1253,8 @@ async fn a_resumed_child_transcript_totals_both_runs() {
     restarted.subagents().set_parent_session("parent-x");
     restarted
         .subagents()
-        .rehydrate(&restarted, &support(dir.path()));
+        .rehydrate(&restarted, &support(dir.path()))
+        .await;
     let hook = restarted.subagent_hook().unwrap();
     let restored = hook(SubagentOp::Usage, json!({ "ids": [id] })).await;
     assert_eq!(restored["runs"], json!(2), "{restored}");
@@ -2117,7 +2118,10 @@ async fn rehydrated_run_resumes_with_replayed_history() {
     let mut agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.provider = provider.clone();
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     let hook = agent.subagent_hook().unwrap();
 
     let list = hook(SubagentOp::List, json!({})).await;
@@ -2150,6 +2154,154 @@ async fn rehydrated_run_resumes_with_replayed_history() {
     assert_eq!(roles[a + 2], (Role::User, "b".to_string()));
 }
 
+async fn read_http_head(sock: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        let n = sock.read(&mut chunk).await.unwrap();
+        if n == 0 {
+            return String::from_utf8_lossy(&buf).into_owned();
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while buf.len() < head_end + length {
+        let n = sock.read(&mut chunk).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    head
+}
+
+/// An OpenAI-chat endpoint that answers only when the bearer token arrives,
+/// the way the gateway rejects a keyless request. Returns its address and the
+/// request head it saw, lowercased.
+pub(super) async fn sse_server_requiring_bearer(
+    token: &str,
+    reply: &'static str,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
+    use tokio::io::AsyncWriteExt;
+
+    let token = format!("authorization: bearer {token}");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let head = read_http_head(&mut sock).await;
+        let (status, body) = if head.contains(&token) {
+            let content = serde_json::json!({ "choices": [{ "delta": { "content": reply } }] });
+            let done = serde_json::json!({
+                "choices": [{ "delta": {}, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+            });
+            (
+                "200 OK",
+                format!("data: {content}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
+            )
+        } else {
+            (
+                "401 Unauthorized",
+                "{\"error\":{\"message\":\"missing authorization header\"}}".to_string(),
+            )
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(response.as_bytes()).await;
+        head
+    });
+    (addr, server)
+}
+
+/// A restored child whose transcript names another provider must open that
+/// provider with resolved credentials. The session config is unresolved, so
+/// opening it with `open_resolved` would send no Authorization header and the
+/// gateway would answer 401.
+#[tokio::test]
+async fn rehydrated_child_on_another_provider_resolves_its_credentials() {
+    use lofi_types::{Api, ProviderConfig};
+
+    let _env = env_lock();
+    let _state = StateEnv::new();
+    let dir = tempdir().unwrap();
+
+    let (addr, server) = sse_server_requiring_bearer("sk-restore", "ok").await;
+
+    let _key = crate::test_env::capture_env("LOFI_TEST_RESTORE_KEY");
+    std::env::set_var("LOFI_TEST_RESTORE_KEY", "sk-restore");
+    let mut providers = indexmap::IndexMap::new();
+    providers.insert(
+        "other".to_string(),
+        ProviderConfig {
+            api_type: Some(Api::OpenAiCompletions),
+            base_url: Some(format!("http://{addr}")),
+            env_name: Some("LOFI_TEST_RESTORE_KEY".to_string()),
+            api_key: None,
+            models: indexmap::IndexMap::from([(
+                "m2".to_string(),
+                serde_json::from_str("{}").unwrap(),
+            )]),
+            ..serde_json::from_str("{}").unwrap()
+        },
+    );
+    let cfg = lofi_types::Config {
+        providers,
+        ..lofi_types::Config::default()
+    };
+
+    // The transcript records the other provider; the session runs on p/m:off.
+    let store = crate::session::store::SessionStore::open().unwrap();
+    let recorded = lofi_types::RunModel::parse("other/m2:off");
+    let cursor = store
+        .create_subagent_cursor(dir.path(), &recorded, Some("parent-x"), "runid001")
+        .unwrap();
+    cursor.append_events(&mut [user_event("a")]).unwrap();
+
+    // BackendFactory::new takes the config unresolved, the way the session
+    // factory does.
+    let factory = crate::backend::BackendFactory::new(cfg, dir.path(), Vec::new()).unwrap();
+    let support = factory.support();
+    let agent = agent_with(vec![], dir.path()).with_subagent_support(support.clone());
+    agent.subagents().set_parent_session("parent-x");
+    agent.subagents().rehydrate(&agent, &support).await;
+    let hook = agent.subagent_hook().unwrap();
+
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        hook(
+            SubagentOp::Run,
+            json!({ "id": "runid001", "prompt": "again" }),
+        ),
+    )
+    .await
+    .expect("the resumed run must not hang");
+    // Check the run first: a fallback to the mock session model completes
+    // without connecting, and waiting on the server would only hang.
+    assert_eq!(out["status"], json!("completed"), "{out}");
+    assert_eq!(out["result"], json!("ok"), "{out}");
+    let head = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("the restored provider must be called")
+        .unwrap();
+    assert!(
+        head.contains("authorization: bearer sk-restore"),
+        "the restored provider must send its resolved key: {head}"
+    );
+}
+
 #[tokio::test]
 async fn rehydrate_without_settle_marker_is_cancelled() {
     let _env = env_lock();
@@ -2164,7 +2316,10 @@ async fn rehydrate_without_settle_marker_is_cancelled() {
 
     let agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     let hook = agent.subagent_hook().unwrap();
 
     let status = hook(SubagentOp::Status, json!({ "id": "runid001" })).await;
@@ -2191,7 +2346,10 @@ async fn a_restored_run_keeps_its_mailbox_and_no_run_management() {
 
     let agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     // The restored entry is a child, not a second manager: its hook answers
     // mailbox ops and reports run management as unavailable.
     let restored = agent.subagents().backend_of("runid004").unwrap();
@@ -2225,7 +2383,10 @@ async fn a_failed_resume_closes_the_inbox_again() {
 
     let agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     let hook = agent.subagent_hook().unwrap();
 
     // The claim reopens the address; the load then fails, so the claim must
@@ -2269,7 +2430,10 @@ async fn rehydrate_legacy_transcript_falls_back_to_file_stem() {
 
     let agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     let hook = agent.subagent_hook().unwrap();
 
     let list = hook(SubagentOp::List, json!({})).await;
@@ -2291,7 +2455,10 @@ async fn a_restored_outcome_names_the_transcript_model() {
 
     let agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     let hook = agent.subagent_hook().unwrap();
 
     // The resume may fall back to the session model when the transcript
@@ -2315,8 +2482,8 @@ async fn rehydrate_runs_once_per_parent_and_after_clear() {
     let agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     let registry = agent.subagents();
     registry.set_parent_session("parent-x");
-    registry.rehydrate(&agent, &support(dir.path()));
-    registry.rehydrate(&agent, &support(dir.path()));
+    registry.rehydrate(&agent, &support(dir.path())).await;
+    registry.rehydrate(&agent, &support(dir.path())).await;
     let hook = agent.subagent_hook().unwrap();
     let list = hook(SubagentOp::List, json!({})).await;
     assert_eq!(list["entries"].as_array().unwrap().len(), 1, "{list}");
@@ -2326,7 +2493,7 @@ async fn rehydrate_runs_once_per_parent_and_after_clear() {
     let _ = registry.clear();
     let list = hook(SubagentOp::List, json!({})).await;
     assert_eq!(list["entries"].as_array().unwrap().len(), 0, "{list}");
-    registry.rehydrate(&agent, &support(dir.path()));
+    registry.rehydrate(&agent, &support(dir.path())).await;
     let list = hook(SubagentOp::List, json!({})).await;
     assert_eq!(list["entries"].as_array().unwrap().len(), 1, "{list}");
 }
@@ -2364,7 +2531,10 @@ async fn resume_after_rehydrate_closes_dangling_tool_calls() {
     let mut agent = agent_with(vec![], dir.path()).with_subagent_support(support(dir.path()));
     agent.provider = provider.clone();
     agent.subagents().set_parent_session("parent-x");
-    agent.subagents().rehydrate(&agent, &support(dir.path()));
+    agent
+        .subagents()
+        .rehydrate(&agent, &support(dir.path()))
+        .await;
     let hook = agent.subagent_hook().unwrap();
 
     let status = hook(SubagentOp::Status, json!({ "id": "runid004" })).await;
@@ -3749,7 +3919,8 @@ async fn a_restored_run_keeps_the_deadline_that_stopped_it() {
     restored.subagents().set_parent_session("parent-x");
     restored
         .subagents()
-        .rehydrate(&restored, &support(dir.path()));
+        .rehydrate(&restored, &support(dir.path()))
+        .await;
     let hook = restored.subagent_hook().unwrap();
     let status = hook(SubagentOp::Status, json!({ "id": id })).await;
     assert_eq!(status["status"], json!("completed"), "{status}");
@@ -4150,4 +4321,120 @@ async fn subagent_soft_auto_compacts_between_turns_for_resume() {
             "persist={persist}: resumed subagent must see soft-compacted summary: {resumed_req:?}"
         );
     }
+}
+
+/// Two restored children on one other provider, whose key comes from
+/// `command`.
+fn two_children_on_a_command_key(dir: &std::path::Path, command: &str) -> Agent {
+    let provider = serde_json::from_value(json!({
+        "api_type": "openai-completions",
+        "base_url": "http://127.0.0.1:9",
+        "api_key": format!("!{command}"),
+        "models": { "m2": {} }
+    }))
+    .unwrap();
+    let cfg = lofi_types::Config {
+        providers: indexmap::IndexMap::from([("other".to_string(), provider)]),
+        ..lofi_types::Config::default()
+    };
+    let store = crate::session::store::SessionStore::open().unwrap();
+    for id in ["runid001", "runid002"] {
+        let cursor = store
+            .create_subagent_cursor(
+                dir,
+                &lofi_types::RunModel::parse("other/m2:off"),
+                Some("parent-x"),
+                id,
+            )
+            .unwrap();
+        cursor.append_events(&mut [user_event("a")]).unwrap();
+    }
+    let factory = crate::backend::BackendFactory::new(cfg, dir, Vec::new()).unwrap();
+    let agent = agent_with(vec![text_round("hi")], dir).with_subagent_support(factory.support());
+    agent.subagents().set_parent_session("parent-x");
+    agent
+}
+
+#[tokio::test]
+async fn restored_children_on_one_model_share_one_credential_run() {
+    let _env = env_lock();
+    let _state = StateEnv::new();
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("runs");
+    let agent = two_children_on_a_command_key(
+        dir.path(),
+        &format!("echo x >> '{}'; echo key", log.display()),
+    );
+    let support = agent.executor.subagent_support().unwrap();
+    agent.subagents().rehydrate(&agent, &support).await;
+
+    assert!(agent.subagents().backend_of("runid001").is_some());
+    assert!(agent.subagents().backend_of("runid002").is_some());
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+#[tokio::test]
+async fn a_cancel_stops_the_restore_and_the_next_turn_retries_it() {
+    let _env = env_lock();
+    let _state = StateEnv::new();
+    let dir = tempdir().unwrap();
+    let started = dir.path().join("started");
+    let gate = dir.path().join("gate");
+    let agent = two_children_on_a_command_key(
+        dir.path(),
+        &format!(
+            "touch '{}'; test -e '{}' || sleep 30; echo key",
+            started.display(),
+            gate.display()
+        ),
+    );
+
+    let flag = crate::agent::new_cancel_flag();
+    let controls = RunControls {
+        cancel: Some(flag.clone()),
+        preempt: None,
+    };
+    let mut messages = Vec::new();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let turn = agent.run_turn(
+        &mut messages,
+        TurnRequest::prompt("hi".to_string(), lofi_types::PromptKind::User),
+        tx,
+        None,
+        controls,
+    );
+    let cancel = async {
+        while !started.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        crate::agent::signal_cancel(&flag);
+    };
+    let (result, ()) = Box::pin(tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        async { tokio::join!(turn, cancel) },
+    ))
+    .await
+    .unwrap_or_else(|_| panic!("a cancel must not wait for the credential command"));
+    result.unwrap();
+    let mut cancelled = false;
+    while let Ok(event) = rx.try_recv() {
+        cancelled |= matches!(event, AgentEvent::TurnCancelled { .. });
+    }
+    assert!(cancelled, "the turn must settle as cancelled");
+    assert!(agent.subagents().backend_of("runid001").is_none());
+
+    std::fs::write(&gate, "").unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    agent
+        .run_turn(
+            &mut messages,
+            TurnRequest::prompt("again".to_string(), lofi_types::PromptKind::User),
+            tx,
+            None,
+            RunControls::default(),
+        )
+        .await
+        .unwrap();
+    assert!(agent.subagents().backend_of("runid001").is_some());
+    assert!(agent.subagents().backend_of("runid002").is_some());
 }

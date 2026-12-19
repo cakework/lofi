@@ -488,7 +488,7 @@ impl SubagentRegistry {
     ///
     /// Memory: reads only the header (via the listing) and a bounded tail
     /// window per file. Histories replay lazily on resume.
-    pub fn rehydrate(&self, template: &dyn Backend, support: &SubagentSupport) {
+    pub async fn rehydrate(&self, template: &dyn Backend, support: &SubagentSupport) {
         if !support.persist_sessions {
             return;
         }
@@ -514,10 +514,13 @@ impl SubagentRegistry {
             }
         };
         let mut restored = Vec::new();
+        // Opening a provider resolves its credentials and may read the
+        // discovery cache, so many children on one selection pay for one open.
+        let mut opened = std::collections::HashMap::new();
         // The listing is newest first: select within the cap, then build
         // oldest first so born order stays chronological.
         for file in files.into_iter().take(MAX_ENTRIES).rev() {
-            let pair = restore_entry(template, support, self, &file);
+            let pair = restore_entry(template, support, self, &file, &mut opened).await;
             restored.push(pair);
         }
         let mut entries = lock(&self.entries);

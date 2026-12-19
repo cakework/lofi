@@ -10,8 +10,6 @@ use serde_json::Value;
 
 use lofi_error::{Error, Result};
 
-use super::resolve_model_base_url;
-
 /// One provider's cached auto-discovery result with the wall-clock timestamp
 /// it was fetched at, so freshness is evaluated per-provider rather than by
 /// a single shared file mtime (which would let a long-TTL provider mask a
@@ -103,9 +101,6 @@ fn fill_missing(dst: &mut ModelConfig, src: &ModelConfig) {
     }
     if dst.service_tier.is_none() {
         dst.service_tier.clone_from(&src.service_tier);
-    }
-    if dst.base_url.is_none() {
-        dst.base_url.clone_from(&src.base_url);
     }
     if dst.input_price.is_none() {
         dst.input_price = src.input_price;
@@ -217,7 +212,6 @@ pub(super) fn parse_auto_models(
             .and_then(|r| am.api_type_mappings.get(r))
             .map(|api| api.id().to_string());
         let fields = pcfg.resolve_pricing_fields(api_type.as_deref());
-        let base_url = resolve_model_base_url(pcfg, api_type.as_deref());
         let display_name = navigate(entry, &am.field_mappings.name)
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -269,7 +263,10 @@ pub(super) fn parse_auto_models(
                 service_tiers: am.service_tiers.clone(),
                 service_tier: am.service_tier.clone(),
                 auto_continue: lofi_types::AutoContinueConfig::default(),
-                base_url: Some(base_url),
+                // The endpoint comes from the provider config at registry build,
+                // not from whatever host the list was fetched from: a cached
+                // entry must not pin a base_url the config has since changed.
+                base_url: None,
                 input_price,
                 output_price,
                 cache_read_price,
@@ -352,8 +349,19 @@ pub(super) fn write_auto_cache(
 pub(super) fn read_auto_cache(path: &Path) -> Result<HashMap<String, CachedDiscovery>> {
     match std::fs::read_to_string(path) {
         Ok(s) if s.trim().is_empty() => Ok(HashMap::new()),
-        Ok(s) => Ok(serde_json::from_str(&s)
-            .map_err(|e| Error::State(format!("auto-models cache decode error: {e}")))?),
+        Ok(s) => {
+            let mut cache: HashMap<String, CachedDiscovery> = serde_json::from_str(&s)
+                .map_err(|e| Error::State(format!("auto-models cache decode error: {e}")))?;
+            // Older caches stored the endpoint resolved from the provider
+            // base_url at fetch time; drop it so each model resolves against
+            // the provider config this load runs with.
+            for cached in cache.values_mut() {
+                for (_, mc) in &mut cached.entries {
+                    mc.base_url = None;
+                }
+            }
+            Ok(cache)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
         Err(e) => Err(Error::Io(e)),
     }

@@ -131,32 +131,37 @@ pub(in crate::agent) fn isolate_auto_mode(executor: &mut ToolExecutor, support: 
     if support.config.shell_policy.auto_mode.is_none() {
         executor.auto_mode = None;
         executor.auto_mode_config = None;
+        executor.auto_mode_registry = None;
         executor.invalidate_session();
         return;
     }
     // The session config is unresolved and its provider table is pruned to the
     // model's own provider, so the child takes the evaluator config its parent
-    // opened: same catalog entry, same resolved credentials.
-    let Some(config) = executor.auto_mode_config.clone() else {
+    // opened: same catalog entry, same resolved credentials. The catalog must
+    // come from that config too: the shared session catalog keeps the raw
+    // `$VAR` and `!cmd` endpoint text.
+    let (Some(config), Some(registry)) = (
+        executor.auto_mode_config.clone(),
+        executor.auto_mode_registry.clone(),
+    ) else {
         executor.auto_mode = None;
+        executor.auto_mode_config = None;
+        executor.auto_mode_registry = None;
         executor.invalidate_session();
         return;
     };
     let mut child = executor.clone();
-    let registry = support
-        .registry
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
     match auto_mode::attach(&mut child, &config, &registry) {
         Ok(()) => {
             executor.auto_mode = child.auto_mode;
             executor.auto_mode_config = child.auto_mode_config;
+            executor.auto_mode_registry = child.auto_mode_registry;
         }
         Err(error) => {
             tracing::warn!(%error, "subagent: auto-mode disabled for the child");
             executor.auto_mode = None;
             executor.auto_mode_config = None;
+            executor.auto_mode_registry = None;
         }
     }
     executor.invalidate_session();
@@ -434,11 +439,12 @@ pub(super) async fn prepare(
 /// persisted outcome only. The history replays on the first resume; the
 /// system prompt comes from the replayed lineage (a header-level read could
 /// pick a record from an abandoned branch).
-pub(super) fn restore_entry(
+pub(super) async fn restore_entry(
     template: &dyn Backend,
     support: &SubagentSupport,
     registry: &SubagentRegistry,
     file: &SessionFile,
+    opened: &mut std::collections::HashMap<String, std::result::Result<BackendRef, String>>,
 ) -> (String, Entry) {
     let meta = file.meta();
     // Transcripts written before rehydration existed carry no run_id; the
@@ -468,14 +474,35 @@ pub(super) fn restore_entry(
         meta.model.thinking.as_str()
     );
     if restored != current {
-        match support
-            .factory()
-            .and_then(|factory| factory.open_resolved(Some(&restored), executor.clone()))
-        {
+        // The session config is unresolved, so the provider's credentials
+        // resolve here the way a spawn override resolves them. Opening the
+        // restored model with `open_resolved` would build a keyless provider
+        // whose first request fails with "missing authorization header".
+        let backend = match support.factory() {
+            Ok(factory) => {
+                if let Some(previous) = opened.get(&restored) {
+                    previous.clone()
+                } else {
+                    let result = factory
+                        .open(Some(&restored), executor.clone())
+                        .await
+                        .map_err(|e| e.to_string());
+                    opened.insert(restored.clone(), result.clone());
+                    result
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        match backend {
             // The factory opens a session backend; a restored child runs as a
             // child, so it forks from it.
             Ok(opened) => child = opened.fork(executor.clone()),
             Err(e) => {
+                // This fallback also covers a temporary open failure, such
+                // as a credential command that times out: the entry stays
+                // on the session model until a later restore runs, because
+                // opening on the first resume would need a prepare_resume
+                // that can await.
                 note = Some(format!(
                     "transcript model {} is unavailable ({e}); resume uses the session model",
                     meta.model.label(),

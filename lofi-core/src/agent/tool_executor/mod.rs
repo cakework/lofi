@@ -48,6 +48,10 @@ pub struct ToolExecutor {
     /// Config the evaluator was opened from, with its provider resolved. A
     /// child re-attaches from it, so its requests carry the same credentials.
     pub(in crate::agent) auto_mode_config: Option<Arc<lofi_types::Config>>,
+    /// Catalog the evaluator was attached with, built from the resolved
+    /// evaluator config. A child re-attaches from this pair, so a discovered
+    /// evaluator model resolves the same endpoint and protocol.
+    pub(in crate::agent) auto_mode_registry: Option<Arc<crate::models::ModelRegistry>>,
     /// Turn context the evaluator reads; see [`super::Agent::auto_mode_hints`].
     pub(in crate::agent) auto_mode_hints: lofi_code::AutoModeHintHandle,
     pub(in crate::agent) policy_override: lofi_code::policy::PolicyOverride,
@@ -142,6 +146,7 @@ impl ToolExecutor {
             activity: Arc::new(ActivityWatch::default()),
             auto_mode: None,
             auto_mode_config: None,
+            auto_mode_registry: None,
             auto_mode_hints: super::auto_mode::hint_handle(),
             policy_override: lofi_code::policy::PolicyOverride::default(),
             refusals: lofi_code::policy::RefusalCount::default(),
