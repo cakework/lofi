@@ -1631,6 +1631,9 @@ fn manual_compaction_survives_resume_and_shapes_the_next_request() {
         tui.wait_for(answer, WAIT);
         tui.clear_output();
     }
+    // The answer can land before the app clears its run state, and /compact
+    // is refused while a turn runs.
+    tui.wait_idle(WAIT);
     tui.submit("/compact");
     tui.wait_for("Compacted", WAIT);
     tui.submit("/quit");
