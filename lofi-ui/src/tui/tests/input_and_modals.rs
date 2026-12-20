@@ -1176,6 +1176,579 @@ fn slash_complete_single_item_tab_accepts() {
     assert!(a.prompt.slash_complete.is_none());
 }
 
+fn set_workspace_files(a: &mut App, paths: &[&str]) {
+    a.workspace_files = Some(Arc::new(lofi_core::WorkspaceFiles {
+        paths: paths.iter().map(ToString::to_string).collect(),
+        truncated: false,
+    }));
+}
+
+#[test]
+fn file_complete_lists_narrows_and_tab_accepts() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(
+        &mut a,
+        &[
+            "README.md",
+            "src/lib.rs",
+            "src/tui/mod.rs",
+            "src/tui/view.rs",
+            "src/tui/widgets.rs",
+        ],
+    );
+    a.prompt.text = "@".to_string();
+    a.prompt.cursor = 1;
+    a.refresh_file_complete();
+    assert_eq!(a.prompt.file_complete.as_ref().unwrap().len(), 5);
+
+    a.prompt.text = "@src/tu".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_file_complete();
+    let fc = a.prompt.file_complete.as_ref().expect("popover open");
+    assert_eq!(
+        fc.items,
+        vec![
+            "src/tui/mod.rs".to_string(),
+            "src/tui/view.rs".to_string(),
+            "src/tui/widgets.rs".to_string(),
+        ]
+    );
+
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Tab), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "@src/tui/widgets.rs ");
+    assert_eq!(a.prompt.cursor, a.prompt.text.len());
+    assert!(a.prompt.file_complete.is_none());
+}
+
+#[test]
+fn file_complete_enter_accepts_and_enter_without_popup_submits() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["README.md", "README.old"]);
+    a.prompt.text = "@RE".to_string();
+    a.prompt.cursor = 3;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+
+    handle_event(&plain_key(KeyCode::Enter), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "@README.md ");
+    assert!(a.prompt.file_complete.is_none());
+
+    handle_event(&plain_key(KeyCode::Enter), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "");
+    let turn = a.transcript.turns.last().expect("submitted turn");
+    assert_eq!(turn.prompt, "@README.md ");
+}
+
+#[test]
+fn file_complete_esc_keeps_text_then_enter_submits_literal() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["src/lib.rs", "src/tui/mod.rs"]);
+    a.prompt.text = "@src".to_string();
+    a.prompt.cursor = 4;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+
+    handle_event(&plain_key(KeyCode::Esc), &mut a, None, &mut run);
+    assert!(a.prompt.file_complete.is_none());
+    assert_eq!(a.prompt.text, "@src");
+
+    handle_event(&plain_key(KeyCode::Enter), &mut a, None, &mut run);
+    let turn = a.transcript.turns.last().expect("submitted turn");
+    assert_eq!(turn.prompt, "@src");
+}
+
+#[test]
+fn at_inside_word_and_multiline_paste_open_no_file_complete() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["src/lib.rs"]);
+    for c in "git@github.com".chars() {
+        handle_event(&plain_key(KeyCode::Char(c)), &mut a, None, &mut run);
+    }
+    assert_eq!(a.prompt.text, "git@github.com");
+    assert!(a.prompt.file_complete.is_none());
+
+    let mut b = app();
+    set_workspace_files(&mut b, &["src/lib.rs"]);
+    let pasted = "line one\n@src\nline two".to_string();
+    handle_event(&Event::Paste(pasted.clone()), &mut b, None, &mut run);
+    assert_eq!(b.prompt.text, pasted);
+    assert!(b.prompt.file_complete.is_none());
+
+    let mut c = app();
+    set_workspace_files(&mut c, &["src/lib.rs"]);
+    handle_event(&Event::Paste("@src".to_string()), &mut c, None, &mut run);
+    assert_eq!(c.prompt.text, "@src");
+    assert!(
+        c.prompt.file_complete.is_some(),
+        "a paste that ends on a token refreshes once"
+    );
+}
+
+#[test]
+fn at_with_no_match_closes_popup_and_keeps_character() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["README.md"]);
+    a.prompt.text = "@".to_string();
+    a.prompt.cursor = 1;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+
+    handle_event(&plain_key(KeyCode::Char('z')), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "@z");
+    assert!(a.prompt.file_complete.is_none());
+}
+
+#[test]
+fn file_complete_ranks_name_prefix_first_and_shorter_paths() {
+    let mut a = app();
+    set_workspace_files(&mut a, &["main/lib.rs", "src/main.rs", "main.rs"]);
+    a.prompt.text = "@main".to_string();
+    a.prompt.cursor = 5;
+    a.refresh_file_complete();
+    let fc = a.prompt.file_complete.as_ref().expect("popover open");
+    assert_eq!(
+        fc.items,
+        vec![
+            "main.rs".to_string(),
+            "src/main.rs".to_string(),
+            "main/lib.rs".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn file_complete_fuzzy_matches_a_subsequence() {
+    let mut a = app();
+    set_workspace_files(
+        &mut a,
+        &["src/tui/mod.rs", "README.md", "src/lib.rs", "tm.rs"],
+    );
+    a.prompt.text = "@tm".to_string();
+    a.prompt.cursor = 3;
+    a.refresh_file_complete();
+    let fc = a.prompt.file_complete.as_ref().expect("popover open");
+    assert_eq!(
+        fc.items,
+        vec!["tm.rs".to_string(), "src/tui/mod.rs".to_string()],
+        "a name prefix ranks above a fuzzy match, and tm matches t..m"
+    );
+
+    a.prompt.text = "@TM".to_string();
+    a.prompt.cursor = 3;
+    a.refresh_file_complete();
+    let fc = a.prompt.file_complete.as_ref().expect("popover open");
+    assert_eq!(
+        fc.items,
+        vec!["tm.rs".to_string(), "src/tui/mod.rs".to_string()],
+        "fuzzy matching ignores ASCII case"
+    );
+
+    a.prompt.text = "@tmz".to_string();
+    a.prompt.cursor = 4;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_none());
+}
+
+#[test]
+fn file_complete_narrowing_selects_the_new_top_match() {
+    let mut a = app();
+    set_workspace_files(&mut a, &["Justfile", "lofi-ui/src/tui/mod.rs"]);
+    a.prompt.text = "@".to_string();
+    a.prompt.cursor = 1;
+    a.refresh_file_complete();
+    for text in ["@u", "@ui"] {
+        a.prompt.text = text.to_string();
+        a.prompt.cursor = text.len();
+        a.refresh_file_complete();
+    }
+    let fc = a.prompt.file_complete.as_ref().expect("popover open");
+    assert_eq!(
+        fc.current().map(String::as_str),
+        Some("lofi-ui/src/tui/mod.rs"),
+        "the default selection follows the top ranked match as the query narrows"
+    );
+}
+
+#[test]
+fn file_complete_exact_path_closes_and_slash_never_coexists() {
+    let mut a = app();
+    set_workspace_files(&mut a, &["README.md", "src/lib.rs"]);
+    a.prompt.text = "@README.md".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_file_complete();
+    assert!(
+        a.prompt.file_complete.is_none(),
+        "an exact path closes the popup"
+    );
+
+    a.prompt.text = "@".to_string();
+    a.prompt.cursor = 1;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+
+    a.prompt.text = "/he".to_string();
+    a.prompt.cursor = 3;
+    a.refresh_slash_complete();
+    a.refresh_file_complete();
+    assert!(a.prompt.slash_complete.is_some());
+    assert!(a.prompt.file_complete.is_none());
+
+    a.prompt.text = "/he @src".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_slash_complete();
+    a.refresh_file_complete();
+    assert!(a.prompt.slash_complete.is_none());
+    assert!(a.prompt.file_complete.is_some());
+}
+
+#[test]
+fn file_complete_renders_in_a_ten_row_terminal_without_growing_the_prompt() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut a = app();
+    set_workspace_files(&mut a, &["src/lib.rs", "src/tui/mod.rs", "src/tui/view.rs"]);
+    a.prompt.text = "@src".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_file_complete();
+    let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+    term.draw(|f| crate::tui::view::render(f, &mut a)).unwrap();
+    let height = a.prompt.rect.height;
+    let buf = term.backend().buffer();
+    let screen = (0..10)
+        .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("src/tui/mod.rs"), "{screen}");
+    assert!(
+        screen.contains("navigate") && screen.contains("complete"),
+        "{screen}"
+    );
+
+    a.prompt.file_complete = None;
+    term.draw(|f| crate::tui::view::render(f, &mut a)).unwrap();
+    assert_eq!(
+        a.prompt.rect.height, height,
+        "the popup must not change the prompt box height"
+    );
+}
+
+#[test]
+fn file_complete_mid_token_accept_replaces_whole_token() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["src/tui/mod.rs", "src/tui/view.rs"]);
+    a.prompt.text = "@src/tui/mod.rs".to_string();
+    a.prompt.cursor = 7;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+    handle_event(&plain_key(KeyCode::Tab), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "@src/tui/mod.rs ");
+    assert_eq!(a.prompt.cursor, a.prompt.text.len());
+    assert!(a.prompt.file_complete.is_none());
+}
+
+#[test]
+fn file_complete_quotes_a_path_with_a_space() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["foo with space.txt", "src/a.rs"]);
+    a.prompt.text = "@foo".to_string();
+    a.prompt.cursor = 4;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+    handle_event(&plain_key(KeyCode::Enter), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "@\"foo with space.txt\" ");
+    assert_eq!(a.prompt.cursor, a.prompt.text.len());
+    assert!(a.prompt.file_complete.is_none());
+}
+
+#[test]
+fn file_complete_preserves_selection_by_value() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["src/a.rs", "src/b.rs", "src/ba.rs"]);
+    a.prompt.text = "@src/".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_file_complete();
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    assert_eq!(
+        a.prompt
+            .file_complete
+            .as_ref()
+            .unwrap()
+            .current()
+            .map(String::as_str),
+        Some("src/ba.rs")
+    );
+    handle_event(&plain_key(KeyCode::Char('b')), &mut a, None, &mut run);
+    assert_eq!(
+        a.prompt
+            .file_complete
+            .as_ref()
+            .unwrap()
+            .current()
+            .map(String::as_str),
+        Some("src/ba.rs"),
+        "the selected path stays selected when the list narrows"
+    );
+}
+
+#[test]
+fn file_complete_caps_ranked_candidates() {
+    let mut a = app();
+    let mut paths: Vec<String> = (0..250).map(|i| format!("a/f{i:03}.rs")).collect();
+    paths.push("zzz/f.rs".to_string());
+    paths.sort();
+    a.workspace_files = Some(Arc::new(lofi_core::WorkspaceFiles {
+        paths,
+        truncated: false,
+    }));
+    a.prompt.text = "@f".to_string();
+    a.prompt.cursor = 2;
+    a.refresh_file_complete();
+    let fc = a.prompt.file_complete.as_ref().unwrap();
+    assert_eq!(fc.len(), 200);
+    assert_eq!(
+        fc.current().map(String::as_str),
+        Some("zzz/f.rs"),
+        "partial selection must keep the best match before capping"
+    );
+}
+
+#[test]
+fn file_complete_accepts_single_candidate_on_tab_and_backtab() {
+    for key in [KeyCode::Tab, KeyCode::BackTab] {
+        let mut a = app();
+        let mut run = None;
+        set_workspace_files(&mut a, &["README.md"]);
+        a.prompt.text = "@RE".to_string();
+        a.prompt.cursor = 3;
+        a.refresh_file_complete();
+        assert_eq!(a.prompt.file_complete.as_ref().unwrap().len(), 1);
+        handle_event(&plain_key(key), &mut a, None, &mut run);
+        assert_eq!(a.prompt.text, "@README.md ");
+        assert!(a.prompt.file_complete.is_none());
+    }
+}
+
+#[test]
+fn file_complete_exact_path_closes_even_with_a_sibling() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["README.md", "README.md.bak"]);
+    a.prompt.text = "@README.md".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_none());
+    handle_event(&plain_key(KeyCode::Enter), &mut a, None, &mut run);
+    let turn = a.transcript.turns.last().expect("submitted turn");
+    assert_eq!(turn.prompt, "@README.md");
+}
+
+#[test]
+fn file_complete_down_down_tab_inserts_src_tui_mod() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["README.md", "src/lib.rs", "src/tui/mod.rs"]);
+    a.prompt.text = "@".to_string();
+    a.prompt.cursor = 1;
+    a.refresh_file_complete();
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Tab), &mut a, None, &mut run);
+    assert_eq!(a.prompt.text, "@src/tui/mod.rs ");
+}
+
+#[test]
+fn file_complete_renders_a_scrolled_selection() {
+    let mut a = app();
+    let mut paths: Vec<String> = (0..50)
+        .map(|index| format!("src/file{index:02}.rs"))
+        .collect();
+    paths.sort();
+    a.workspace_files = Some(Arc::new(lofi_core::WorkspaceFiles {
+        paths,
+        truncated: false,
+    }));
+    a.prompt.text = "@src/file".to_string();
+    a.prompt.cursor = a.prompt.text.len();
+    a.refresh_file_complete();
+    let mut run = None;
+    for _ in 0..12 {
+        handle_event(&plain_key(KeyCode::Down), &mut a, None, &mut run);
+    }
+    let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    term.draw(|f| crate::tui::view::render(f, &mut a)).unwrap();
+    assert_eq!(
+        a.prompt
+            .file_complete
+            .as_ref()
+            .expect("popover open")
+            .scroll_offset
+            .get(),
+        5
+    );
+    let buf = term.backend().buffer();
+    let screen: String = (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        screen.contains("src/file12.rs"),
+        "screen must show the selected row: {screen}"
+    );
+}
+
+#[test]
+fn file_complete_short_terminal_shows_candidates_and_cap_hint() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut a = app();
+    a.workspace_files = Some(Arc::new(lofi_core::WorkspaceFiles {
+        paths: vec!["src/lib.rs".to_string(), "src/main.rs".to_string()],
+        truncated: true,
+    }));
+    a.prompt.text = "@src".to_string();
+    a.prompt.cursor = 4;
+    a.refresh_file_complete();
+    let mut term = Terminal::new(TestBackend::new(80, 8)).unwrap();
+    term.draw(|f| crate::tui::view::render(f, &mut a)).unwrap();
+    let buf = term.backend().buffer();
+    let screen = (0..8)
+        .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("src/lib.rs"), "{screen}");
+    assert!(screen.contains("list capped"), "{screen}");
+
+    let mut short = app();
+    short.workspace_files = Some(Arc::new(lofi_core::WorkspaceFiles {
+        paths: vec!["src/lib.rs".to_string()],
+        truncated: false,
+    }));
+    short.prompt.text = "@src".to_string();
+    short.prompt.cursor = 4;
+    short.refresh_file_complete();
+    let mut term = Terminal::new(TestBackend::new(60, 6)).unwrap();
+    term.draw(|f| crate::tui::view::render(f, &mut short))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn workspace_file_requests_do_not_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("README.md"), "").unwrap();
+    let mut a = app();
+    a.executor = Some(
+        lofi_core::agent::ToolExecutor::new(dir.path(), &lofi_types::Config::default(), &[])
+            .unwrap(),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    a.picker_load_tx = Some(tx);
+
+    a.request_workspace_files();
+    a.request_workspace_files();
+    assert!(a.workspace_files_in_flight);
+    assert!(a.workspace_files_pending);
+
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    a.apply_picker_load(first);
+    assert!(a.workspace_files_in_flight);
+    assert!(!a.workspace_files_pending);
+
+    let second = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    a.apply_picker_load(second);
+    assert!(!a.workspace_files_in_flight);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn file_complete_snapshot_keeps_last_good_and_esc_stays_dismissed() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["src/lib.rs", "src/main.rs"]);
+    a.prompt.text = "@".to_string();
+    a.prompt.cursor = 1;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+
+    handle_event(&plain_key(KeyCode::Esc), &mut a, None, &mut run);
+    assert!(a.prompt.file_complete.is_none());
+
+    let fresh = Arc::new(lofi_core::WorkspaceFiles {
+        paths: vec!["src/lib.rs".to_string(), "src/main.rs".to_string()],
+        truncated: false,
+    });
+    a.apply_picker_load(crate::tui::PickerLoad::WorkspaceFiles(Some(fresh)));
+    assert!(
+        a.prompt.file_complete.is_none(),
+        "a late snapshot must not reopen the dismissed popup"
+    );
+
+    handle_event(&plain_key(KeyCode::Char('s')), &mut a, None, &mut run);
+    assert!(
+        a.prompt.file_complete.is_some(),
+        "typing a new token opens the popup again"
+    );
+
+    a.apply_picker_load(crate::tui::PickerLoad::WorkspaceFiles(None));
+    assert!(
+        a.workspace_files.is_some(),
+        "a failed walk keeps the last good snapshot"
+    );
+}
+
+#[test]
+fn file_complete_dismissal_clears_after_backspace_and_after_enter() {
+    let mut a = app();
+    let mut run = None;
+    set_workspace_files(&mut a, &["src/lib.rs", "src/main.rs"]);
+    a.prompt.text = "@s".to_string();
+    a.prompt.cursor = 2;
+    a.refresh_file_complete();
+    assert!(a.prompt.file_complete.is_some());
+
+    handle_event(&plain_key(KeyCode::Esc), &mut a, None, &mut run);
+    assert!(a.prompt.file_complete.is_none());
+    handle_event(&plain_key(KeyCode::Backspace), &mut a, None, &mut run);
+    handle_event(&plain_key(KeyCode::Char('s')), &mut a, None, &mut run);
+    assert!(
+        a.prompt.file_complete.is_some(),
+        "retyping the same token after a backspace opens the popup again"
+    );
+
+    handle_event(&plain_key(KeyCode::Esc), &mut a, None, &mut run);
+    assert!(a.prompt.file_complete.is_none());
+    handle_event(&plain_key(KeyCode::Enter), &mut a, None, &mut run);
+    a.prompt.text = "@s".to_string();
+    a.prompt.cursor = 2;
+    a.refresh_file_complete();
+    assert!(
+        a.prompt.file_complete.is_some(),
+        "the same token typed after a submit opens the popup again"
+    );
+}
+
 #[test]
 fn subagent_command_opens_empty_modal_without_a_session() {
     let mut a = app();

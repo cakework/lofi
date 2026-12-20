@@ -33,6 +33,19 @@ fn an_oversized_exec_value_is_cut_and_says_so() {
     assert_eq!(value["truncated"], true, "a cut body has to say so");
 }
 
+#[tokio::test]
+async fn tool_executor_workspace_files_walks_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/main.rs"), "").unwrap();
+    let exec = ToolExecutor::new(dir.path(), &lofi_types::Config::default(), &[]).unwrap();
+
+    let files = exec.workspace_files().await.expect("snapshot");
+
+    assert!(files.paths.contains(&"src/main.rs".to_string()));
+    assert!(!files.truncated);
+}
+
 /// An escaped object key is payload too: it gets cut rather than the
 /// status giving up its room for it.
 #[test]

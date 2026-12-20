@@ -171,6 +171,20 @@ impl App {
                     );
                 }
             }
+            PickerLoad::WorkspaceFiles(files) => {
+                // A failed walk keeps the last good snapshot.
+                if let Some(files) = files {
+                    self.workspace_files = Some(files);
+                }
+                self.workspace_files_in_flight = false;
+                let rerun = std::mem::take(&mut self.workspace_files_pending);
+                if rerun {
+                    self.request_workspace_files();
+                }
+                if self.viewport.mode == Mode::Input && !self.modal_open() {
+                    self.refresh_file_complete();
+                }
+            }
         }
     }
 

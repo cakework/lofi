@@ -217,6 +217,42 @@ pub(crate) struct Notify {
 /// `j`/`k`/`q` remain printable because this popover overlays text input.
 pub(crate) type SlashComplete = PickerList<usize>;
 
+/// File completion popover plus the widest candidate measured when the list
+/// was built, so rendering does not remeasure every row each frame.
+#[derive(Debug, Clone)]
+pub(crate) struct FileComplete {
+    pub(crate) list: PickerList<String>,
+    pub(crate) row_width: usize,
+}
+
+impl FileComplete {
+    pub(crate) fn new(items: Vec<String>, selected: usize) -> Self {
+        let row_width = items
+            .iter()
+            .map(|path| crate::tui::view::prim::width(path))
+            .max()
+            .unwrap_or(20);
+        Self {
+            list: PickerList::new(items, selected),
+            row_width,
+        }
+    }
+}
+
+impl std::ops::Deref for FileComplete {
+    type Target = PickerList<String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for FileComplete {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TreePickerState {
     pub(crate) list: PickerList<TreeEntry>,

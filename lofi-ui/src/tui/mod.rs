@@ -254,6 +254,13 @@ pub(crate) struct App {
     /// The session's tool executor, cloned from the agent at startup. Owns
     /// jobs, timers, subagents, allowed-paths, and bash approval overrides.
     executor: Option<lofi_core::agent::ToolExecutor>,
+    /// Last workspace file snapshot the host built for `@` completion.
+    /// Filtering a keystroke reads this, never the tree.
+    workspace_files: Option<Arc<lofi_core::WorkspaceFiles>>,
+    /// A workspace walk is running; new requests set the pending flag so the
+    /// tree is never walked twice at once and results cannot arrive out of order.
+    workspace_files_in_flight: bool,
+    workspace_files_pending: bool,
     /// The timer set the transcript already holds. A tick that sees a
     /// different set appends one `TimerState`, so a resumed session
     /// re-arms what was still pending.

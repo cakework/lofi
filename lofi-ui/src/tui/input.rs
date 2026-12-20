@@ -23,6 +23,7 @@ pub(super) fn handle_event(
         if app.viewport.mode == Mode::Input && !app.modal_open() {
             app.viewport.sel = None;
             app.insert_str(s);
+            app.refresh_file_complete();
         }
         return;
     }
@@ -54,6 +55,7 @@ pub(super) fn handle_event(
         && current_run.is_some()
         && app.viewport.mode == Mode::Input
         && app.prompt.slash_complete.is_none()
+        && app.prompt.file_complete.is_none()
     {
         interrupt_run(app, current_run);
         return;
@@ -76,11 +78,13 @@ pub(super) fn handle_event(
     if k.code == KeyCode::Enter && k.modifiers.contains(KeyModifiers::ALT) {
         app.insert_newline();
         app.refresh_slash_complete();
+        app.refresh_file_complete();
         return;
     }
     if k.code == KeyCode::Char('j') && k.modifiers.contains(KeyModifiers::CONTROL) {
         app.insert_newline();
         app.refresh_slash_complete();
+        app.refresh_file_complete();
         return;
     }
     if app.handle_popover_key(k) {
@@ -95,6 +99,8 @@ pub(super) fn handle_event(
             app.prompt.cursor = 0;
             app.prompt.history_idx = None;
             app.prompt.slash_complete = None;
+            app.prompt.file_complete = None;
+            app.prompt.file_complete_dismissed = None;
             if app.slash_command(&prompt) {
                 return;
             }
@@ -120,6 +126,8 @@ pub(super) fn handle_event(
             app.prompt.cursor = 0;
             app.prompt.history_idx = None;
             app.prompt.slash_complete = None;
+            app.prompt.file_complete = None;
+            app.prompt.file_complete_dismissed = None;
             if app.slash_command(&prompt) {
                 return;
             }
@@ -226,6 +234,7 @@ pub(super) fn handle_event(
         _ => {}
     }
     app.refresh_slash_complete();
+    app.refresh_file_complete();
 }
 
 pub(super) fn handle_ctrl_c(app: &mut App, current_run: &mut Option<RunHandle>) {

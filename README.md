@@ -163,7 +163,7 @@ Input mode focuses the prompt editor at the bottom of the terminal. The editor s
 | `Alt+Up` | Restore the latest queued prompt into the editor. |
 | `Up` / `Down` | Move between prompt lines, or recall input history at the top or bottom edge. |
 | `PageUp` / `PageDown` | Scroll the transcript by one page. |
-| `Tab` / `Shift+Tab` | Switch from Input mode to Navigate mode. In the slash-command menu, cycle through candidates when multiple matches exist, or accept when one match remains. |
+| `Tab` / `Shift+Tab` | Switch from Input mode to Navigate mode. In the slash-command menu, cycle through candidates when multiple matches exist, or accept when one match remains. In the `@` file menu, accept the selected path. |
 | `Esc` | Cancel the active run, or clear the prompt when idle. |
 | `Ctrl+C` | Clear the prompt, cancel the active run, or quit on a second press when idle and empty. |
 | `Ctrl+D` | Delete the character under the cursor, or quit when the prompt is empty (and cancel any active run on exit). |
@@ -192,6 +192,8 @@ Press `Tab` in Input mode to enter Navigate mode, then press `v` to enter Select
 ### Slash commands
 
 Typing `/` at the start of an empty prompt opens the slash-command completion menu. Move through candidates with `Up`, `Down`, `Tab`, or `Shift+Tab`. Press `Enter` to insert the selected command, then press `Enter` again to run it.
+
+Typing `@` at the start of the prompt or after a space opens a file path menu for the workspace. Keep typing to narrow the list; the query matches path characters in order, so `@tm` finds `src/tui/mod.rs`. Move through candidates with `Up` or `Down`. `Tab` or `Enter` replaces the `@` token with the same `@` and the workspace-relative path, plus a trailing space. A path that contains a space is wrapped in double quotes, as in `@"foo with space.txt"`. `Esc` closes the menu and keeps the typed text. Ignored and hidden paths are not listed.
 
 | Command | Action |
 | --- | --- |

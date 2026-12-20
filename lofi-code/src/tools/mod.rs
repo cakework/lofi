@@ -55,6 +55,11 @@ const MAX_GREP_ROWS: usize = 10_000;
 const MAX_LS_ENTRIES: usize = 50_000;
 const MAX_FIND_RESULTS: usize = 50_000;
 const MAX_FIND_VISITED: usize = 65_536;
+/// Cap on the workspace file list the `@` prompt completion keeps.
+const MAX_WORKSPACE_FILES: usize = 50_000;
+/// Visit cap for the workspace file walk. It is higher than `MAX_FIND_VISITED`
+/// so a large tree finishes in the parallel walk and keeps its result.
+const MAX_WORKSPACE_VISITED: usize = 262_144;
 const MAX_GREP_VISITED: usize = 65_536;
 const MAX_PENDING_IMAGES: usize = 32;
 
@@ -1650,6 +1655,75 @@ mod tests {
         assert!(files.contains("target/built.rs"), "files: {files:?}");
         assert!(files.contains(".hidden/dot.rs"), "files: {files:?}");
         assert!(files.contains("src/main.rs"), "files: {files:?}");
+    }
+
+    #[test]
+    fn workspace_files_lists_only_filtered_workspace_regular_files() {
+        let (_dir, tools) = tools();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tools.root().join("target")).unwrap();
+        std::fs::create_dir_all(tools.root().join(".hidden")).unwrap();
+        std::fs::create_dir_all(tools.root().join("src")).unwrap();
+        std::fs::write(tools.root().join("target/built.rs"), "").unwrap();
+        std::fs::write(tools.root().join(".hidden/dot.rs"), "").unwrap();
+        std::fs::write(tools.root().join("src/main.rs"), "").unwrap();
+        std::fs::write(tools.root().join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(outside.path().join("secret.rs"), "").unwrap();
+        std::os::unix::fs::symlink(outside.path(), tools.root().join("link")).unwrap();
+
+        let snapshot = crate::workspace_files(tools.root()).unwrap();
+
+        assert_eq!(snapshot.paths, vec!["src/main.rs".to_string()]);
+        assert!(!snapshot.truncated);
+    }
+
+    #[test]
+    fn workspace_files_cap_keeps_a_sorted_prefix_across_parallel_walks() {
+        let (_dir, tools) = tools();
+        let root = tools.root();
+        let mut all = Vec::new();
+        for dir in 0..10 {
+            let path = root.join(format!("dir{dir:02}"));
+            std::fs::create_dir_all(&path).unwrap();
+            for file in 0..30 {
+                let rel = format!("dir{dir:02}/file{file:02}.rs");
+                std::fs::write(root.join(&rel), "").unwrap();
+                all.push(rel);
+            }
+        }
+        all.sort();
+        let expected: Vec<String> = all.into_iter().take(25).collect();
+
+        for _ in 0..4 {
+            let snapshot =
+                crate::tools::fs::workspace_files_with_limits(root, 25, MAX_WORKSPACE_VISITED)
+                    .unwrap();
+            assert_eq!(snapshot.paths, expected);
+            assert!(snapshot.truncated);
+        }
+    }
+
+    #[test]
+    fn workspace_files_visit_cap_falls_back_to_a_stable_ordered_walk() {
+        let (_dir, tools) = tools();
+        let root = tools.root();
+        for dir in 0..20 {
+            let path = root.join(format!("dir{dir:02}"));
+            std::fs::create_dir_all(&path).unwrap();
+            for file in 0..20 {
+                std::fs::write(path.join(format!("file{file:02}.rs")), "").unwrap();
+            }
+        }
+
+        let first = crate::tools::fs::workspace_files_with_limits(root, 50, 100).unwrap();
+        assert_eq!(first.paths.len(), 50);
+        assert!(first.truncated);
+        assert!(first.paths.windows(2).all(|pair| pair[0] < pair[1]));
+        for _ in 0..4 {
+            let snapshot = crate::tools::fs::workspace_files_with_limits(root, 50, 100).unwrap();
+            assert_eq!(snapshot.paths, first.paths);
+            assert!(snapshot.truncated);
+        }
     }
 
     /// A grant hook that records every requested candidate and answers with

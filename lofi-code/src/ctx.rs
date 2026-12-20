@@ -186,6 +186,21 @@ pub type ApproveDirFn = Arc<
         + Sync,
 >;
 
+/// A capped snapshot of the workspace's regular files, relative to the
+/// workspace root and sorted. The walk applies the same ignore and hidden
+/// filters as `find` and `grep`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceFiles {
+    pub paths: Vec<String>,
+    /// True when a walk ceiling stopped the scan before the tree was done.
+    pub truncated: bool,
+}
+
+/// Snapshots the workspace files for the `@` prompt completion. The host
+/// owns the walk so a keystroke never touches the tree; callers run this on
+/// a blocking thread.
+pub type WorkspaceFilesFn = Arc<dyn Fn() -> Option<Arc<WorkspaceFiles>> + Send + Sync>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoModeOutcome {
     Allow {
