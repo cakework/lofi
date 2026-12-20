@@ -173,6 +173,28 @@ impl store::SessionCursor {
         Ok(())
     }
 
+    /// Close the job starts a resume reported stale, once that notice reaches
+    /// the transcript. The process that owned them is gone, so recording their
+    /// release keeps every later resume from reporting the same dead job again.
+    ///
+    /// # Errors
+    /// Propagates transcript serialization and I/O failures.
+    pub fn record_stale_jobs_closed(&self, ids: &[u64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut events: Vec<SessionEvent> = ids
+            .iter()
+            .map(|&job_id| SessionEvent {
+                id: String::new(),
+                parent_id: None,
+                kind: SessionEventKind::JobFinished { job_id },
+            })
+            .collect();
+        self.append_events(&mut events)?;
+        Ok(())
+    }
+
     /// Persist the whole pending-wake-up set. The last record on the
     /// lineage wins, so one snapshot per change is enough for a resume to
     /// re-arm exactly what was pending.

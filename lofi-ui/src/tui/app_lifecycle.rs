@@ -29,6 +29,7 @@ impl App {
             prompt_queue: Vec::new(),
             mailbox_wake: None,
             startup_notices: Vec::new(),
+            notice_stale_job_ids: Vec::new(),
             notices_in_flight: false,
             active_run: None,
             retry: None,

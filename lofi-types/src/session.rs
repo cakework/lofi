@@ -139,6 +139,8 @@ pub enum SessionEventKind {
     /// finish anywhere in the transcript was still running when the session
     /// last ended. A finish on a branch the session abandoned still counts,
     /// so a job a rollback killed does not read as one that outlived the run.
+    /// A resume records a finish for each stale start after a prompt carries
+    /// the notice, so the same dead job is not reported again later.
     JobFinished {
         job_id: u64,
     },
