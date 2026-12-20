@@ -249,7 +249,7 @@ impl App {
                     // longer on. Fail closed: showing none is true, showing
                     // the abandoned branch's is not.
                     self.stale_jobs.clear();
-                    self.startup_notices.clear();
+                    self.clear_startup_notices();
                     self.notify(NotifyKind::Error, format!("reconcile branch jobs: {error}"));
                 }
             }
@@ -283,7 +283,7 @@ impl App {
         // rides the next prompt instead of starting a run of its own: the
         // user is still editing the restored prompt here.
         self.stale_jobs.clone_from(&reconciliation.stale);
-        self.startup_notices.clear();
+        self.clear_startup_notices();
         if !reconciliation.killed.is_empty() {
             let ids = reconciliation
                 .killed
@@ -300,15 +300,16 @@ impl App {
             );
         }
         if !reconciliation.stale.is_empty() {
-            let ids = reconciliation
-                .stale
+            let ids: Vec<u64> = reconciliation.stale.iter().map(|job| job.id).collect();
+            let handles = ids
                 .iter()
-                .map(|job| lofi_types::short_id(job.id))
+                .map(|id| lofi_types::short_id(*id))
                 .collect::<Vec<_>>()
                 .join(", ");
             self.startup_notices.push(format!(
-                "branch switch: jobs [{ids}] on this branch are no longer running; their ids are stale. Use jobSpawn for new background work."
+                "branch switch: jobs [{handles}] on this branch are no longer running; their ids are stale. Use jobSpawn for new background work."
             ));
+            self.notice_stale_job_ids.push(ids);
         }
     }
 

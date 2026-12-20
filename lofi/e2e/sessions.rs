@@ -308,6 +308,30 @@ fn resume_reports_job_from_interrupted_process_as_stale() {
     let transcript = transcript_text(&fixture.events());
     assert_eq!(transcript.matches("session resumed: jobs [").count(), 1);
 
+    // The resumed process closed the stale start it reported, so a later
+    // restart has no stale job to announce.
+    resumed.kill_now();
+    drop(resumed);
+    server.push(text_response("third resume scenario settled"));
+    let mut again = fixture.spawn(&["--continue"]);
+    again.submit("third resumed prompt");
+    again.wait_for("third resume scenario settled", WAIT);
+    let requests = server.requests();
+    assert_eq!(server.request_count(), 5);
+    assert_eq!(
+        requests[4].body.matches("session resumed: jobs [").count(),
+        1,
+        "only the historical notice is present, not a new stale announcement"
+    );
+    let transcript = transcript_text(&fixture.events());
+    assert_eq!(
+        transcript.matches("session resumed: jobs [").count(),
+        1,
+        "the repeated restart must not record a second stale notice"
+    );
+    again.kill_now();
+    drop(again);
+
     let _ = kill(Pid::from_raw(-pid), Signal::SIGKILL);
     wait_for_process_exit(pid);
     job.disarm();

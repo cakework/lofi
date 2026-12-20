@@ -224,6 +224,10 @@ pub(crate) struct App {
     /// What a session handover (startup, `/resume`, `/tree`) owes the model:
     /// the stale job ids, folded into history ahead of the next prompt.
     startup_notices: Vec<String>,
+    /// Decimal ids behind each pending notice, parallel to `startup_notices`.
+    /// Their finish is recorded only when the notice leaves the queue, so a
+    /// notice that never reaches the model does not get lost.
+    notice_stale_job_ids: Vec<Vec<u64>>,
     /// A run was handed `startup_notices` and has not recorded all of them.
     /// Each notice leaves `App` when the run publishes that notice, so a run
     /// that fails before recording one leaves it for the next.
@@ -387,14 +391,21 @@ impl App {
         if stale.is_empty() {
             return;
         }
-        let ids = stale
+        let ids: Vec<u64> = stale.iter().map(|job| job.id).collect();
+        let handles = ids
             .iter()
-            .map(|job| lofi_types::short_id(job.id))
+            .map(|id| lofi_types::short_id(*id))
             .collect::<Vec<_>>()
             .join(", ");
         self.startup_notices.push(format!(
-            "session resumed: jobs [{ids}] from the previous run are no longer running; their ids are stale. Use jobSpawn for new background work."
+            "session resumed: jobs [{handles}] from the previous run are no longer running; their ids are stale. Use jobSpawn for new background work."
         ));
+        self.notice_stale_job_ids.push(ids);
+    }
+
+    pub(in crate::tui) fn clear_startup_notices(&mut self) {
+        self.startup_notices.clear();
+        self.notice_stale_job_ids.clear();
     }
 
     /// Forget a handover notice once the run recorded it. The notice prompt
@@ -414,6 +425,12 @@ impl App {
         };
         if self.startup_notices.first() == Some(prompt) {
             self.startup_notices.remove(0);
+            let ids = self.notice_stale_job_ids.remove(0);
+            if let Some(cursor) = self.session.cursor.as_ref() {
+                if let Err(error) = cursor.record_stale_jobs_closed(&ids) {
+                    tracing::warn!(%error, "closing stale jobs failed");
+                }
+            }
             self.notices_in_flight = !self.startup_notices.is_empty();
         }
     }

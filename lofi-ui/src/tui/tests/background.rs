@@ -568,6 +568,99 @@ fn a_switch_adopts_the_recorded_work() {
     assert_eq!(a.timers_recorded.len(), 1);
 }
 
+fn cursor_with_open_job() -> (tempfile::TempDir, store::SessionCursor) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = session_file(&dir);
+    let cursor = store::SessionCursor::open(path).unwrap();
+    let mut events = [SessionEvent {
+        id: String::new(),
+        parent_id: None,
+        kind: SessionEventKind::JobStarted {
+            job_id: 9,
+            cmd: Some("cargo watch".into()),
+        },
+    }];
+    cursor.append_events(&mut events).unwrap();
+    (dir, cursor)
+}
+
+#[test]
+fn a_stale_job_is_closed_after_a_resume_reports_it() {
+    let (_dir, cursor) = cursor_with_open_job();
+    let snapshot = cursor.snapshot().unwrap();
+    let mut a = app();
+    a.session.cursor = Some(cursor.clone());
+    let stale = a.adopt_recorded_work(&cursor, &snapshot.index).unwrap();
+    assert_eq!(stale, vec![stale_job(9, Some("cargo watch"))]);
+    a.announce_stale_jobs(&stale);
+    let notice = a.startup_notices[0].clone();
+    a.notices_in_flight = true;
+
+    // Before the notice reaches the transcript, a later resume still owes it.
+    let snapshot = cursor.snapshot().unwrap();
+    let mut b = app();
+    let repeated = b.adopt_recorded_work(&cursor, &snapshot.index).unwrap();
+    assert_eq!(
+        repeated, stale,
+        "a notice not yet delivered must not be dropped"
+    );
+
+    a.acknowledge_handover_notice(&AgentEvent::Prompt {
+        prompt: notice,
+        kind: PromptKind::Notice,
+    });
+    let snapshot = cursor.snapshot().unwrap();
+    let mut c = app();
+    let next = c.adopt_recorded_work(&cursor, &snapshot.index).unwrap();
+    assert!(
+        next.is_empty(),
+        "a stale job is reported once, not on every resume: {next:?}"
+    );
+    assert_eq!(c.stale_jobs.len(), 0);
+}
+
+#[test]
+fn a_branch_switch_before_the_notice_keeps_the_stale_jobs() {
+    let (_dir, cursor) = cursor_with_open_job();
+    let started = cursor.leaf_id().unwrap();
+    let mut a = app_with_timers();
+    a.session.cursor = Some(cursor.clone());
+
+    // Select the branch with the open job start, then select it again before
+    // the notice is delivered. An early close would land on the abandoned
+    // branch and the second switch would find the finish anywhere, dropping
+    // the notice.
+    let snapshot = cursor.switch_branch(started.clone()).unwrap();
+    a.adopt_selected_lineage_work(&cursor, &snapshot.index);
+    assert_eq!(a.startup_notices.len(), 1);
+    let snapshot = cursor.switch_branch(started).unwrap();
+    a.adopt_selected_lineage_work(&cursor, &snapshot.index);
+    assert_eq!(
+        a.startup_notices.len(),
+        1,
+        "the stale notice must survive a second switch before delivery"
+    );
+    assert!(
+        a.startup_notices[0].contains("jobs [9]"),
+        "{:?}",
+        a.startup_notices
+    );
+
+    let notice = a.startup_notices[0].clone();
+    a.notices_in_flight = true;
+    a.acknowledge_handover_notice(&AgentEvent::Prompt {
+        prompt: notice,
+        kind: PromptKind::Notice,
+    });
+    let snapshot = cursor.snapshot().unwrap();
+    assert!(
+        lofi_core::session::replay::outstanding_jobs_at(&cursor, &snapshot.index)
+            .unwrap()
+            .is_empty(),
+        "the notice must close the stale start after delivery"
+    );
+}
+
 #[test]
 fn a_branch_switch_restores_an_overdue_timer_as_recorded() {
     let dir = tempfile::tempdir().unwrap();
