@@ -89,6 +89,8 @@ pub enum JobRelease {
 pub type JobReleaseFn = Arc<dyn Fn(u64, JobRelease) + Send + Sync>;
 /// Acquire lifecycle ownership for a spawned job. The returned release hook
 /// is retained by that job and called once when it reaches a terminal state.
+/// Shutdown discards the hook without calling it, so a killed job stays
+/// unclosed.
 pub type JobAcquireFn = Arc<dyn Fn(u64, &str) -> Option<JobReleaseFn> + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

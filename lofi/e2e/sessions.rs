@@ -338,6 +338,109 @@ fn resume_reports_job_from_interrupted_process_as_stale() {
 }
 
 #[test]
+fn graceful_quit_with_a_live_job_then_resume_reports_it_stale() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "spawn",
+            "return await lofi.jobSpawn({ cmd: \"sleep 60\", notify: false });",
+        ),
+        text_response("quit scenario settled"),
+        text_response("resume after quit settled"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let mut first = fixture.spawn(&[]);
+
+    first.submit("start job before quit");
+    first.wait_for("quit scenario settled", WAIT);
+    fixture.wait_for_event_count("turn_end", 1);
+    first.wait_idle(WAIT);
+    let mut job = ProcessGuard::new(spawned_pid(&fixture));
+    let pid = job.pid();
+    assert!(process_is_alive(pid));
+
+    first.submit("/quit");
+    first.wait_exit();
+    wait_for_process_exit(pid);
+    job.disarm();
+
+    let events = fixture.events();
+    let started = job_events(&events, "job_started");
+    assert_eq!(started.len(), 1);
+    let handle = lofi_types::short_id(started[0]);
+    assert!(
+        job_events(&events, "job_finished").is_empty(),
+        "graceful quit must not record a release for the job it kills"
+    );
+
+    let mut resumed = fixture.spawn(&["--continue"]);
+    resumed.submit("/jobs");
+    resumed.wait_for("stale", WAIT);
+    resumed.wait_for("sleep 60", WAIT);
+    let screen = resumed.screen_text();
+    assert!(screen.contains("Jobs (1)"), "{screen}");
+    assert_eq!(
+        screen.matches("stale").count(),
+        1,
+        "the resumed dialog shows one stale row: {screen}"
+    );
+    resumed.send(b"\x1b");
+    resumed.wait_gone("Jobs (1)", WAIT);
+    resumed.submit("check after graceful quit");
+    resumed.wait_for("resume after quit settled", WAIT);
+    assert_eq!(server.request_count(), 3);
+    let requests = server.requests();
+    let resume_request = &requests.last().unwrap().body;
+    let notice = format!("session resumed: jobs [{handle}]");
+    assert!(resume_request.contains(&notice), "{resume_request}");
+    assert!(resume_request.contains("their ids are stale"));
+    let transcript = transcript_text(&fixture.events());
+    assert_eq!(transcript.matches("session resumed: jobs [").count(), 1);
+    resumed.submit("/quit");
+    resumed.wait_exit();
+}
+
+#[test]
+fn graceful_quit_does_not_report_finished_job_as_stale() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "spawn",
+            "return await lofi.jobSpawn({ cmd: \"true\", notify: false });",
+        ),
+        text_response("finished job scenario settled"),
+        text_response("resume after finished job settled"),
+    ]);
+    let fixture = Fixture::new(&server);
+    let mut first = fixture.spawn(&[]);
+
+    first.submit("start short job before quit");
+    first.wait_for("finished job scenario settled", WAIT);
+    fixture.wait_for_event_count("job_started", 1);
+    fixture.wait_for_event_count("job_finished", 1);
+    first.wait_idle(WAIT);
+
+    first.submit("/quit");
+    first.wait_exit();
+
+    let mut resumed = fixture.spawn(&["--continue"]);
+    resumed.submit("resume after finished job");
+    resumed.wait_for("resume after finished job settled", WAIT);
+    let requests = server.requests();
+    let resume_request = &requests.last().unwrap().body;
+    assert!(
+        !resume_request.contains("session resumed: jobs ["),
+        "{resume_request}"
+    );
+    let transcript = transcript_text(&fixture.events());
+    assert_eq!(
+        transcript.matches("session resumed: jobs [").count(),
+        0,
+        "{transcript}"
+    );
+    resumed.submit("/quit");
+    resumed.wait_exit();
+}
+
+#[test]
 fn resume_rearms_a_timer_the_previous_run_left() {
     let server = MockServer::start(vec![
         tool_response(

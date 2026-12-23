@@ -746,9 +746,11 @@ impl JobRegistry {
         entries.into_iter().map(|(_, h)| h).collect()
     }
 
-    /// Sigkill every still-running job's process group. Hosts call this
-    /// during graceful shutdown; [`Drop`] is the final fallback when the
-    /// owning session releases its last registry clone.
+    /// Sigkill every still-running job's process group and discard each
+    /// release hook without calling it, so a killed job writes no release
+    /// marker. Hosts call this during graceful shutdown; [`Drop`] is the
+    /// final fallback when the owning session releases its last registry
+    /// clone.
     pub fn shutdown(&self) {
         shutdown_inner(&self.inner);
     }
@@ -821,6 +823,15 @@ fn shutdown_inner(inner: &Inner) {
             job.state = State::Cancelled;
             job.ended = Some(Instant::now());
             job.signal = Some(nix::libc::SIGKILL);
+            // Take the release hook under the same lock that marks the job
+            // terminal. A driver rescheduled after shutdown must not record a
+            // JobFinished marker for a job this process killed, or the next
+            // resume would stop announcing it as a stale survivor.
+            handle
+                .on_release
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             job.pid
         };
         if let Some(pid) = pid {
