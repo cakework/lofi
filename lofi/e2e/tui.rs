@@ -862,6 +862,7 @@ fn diagnostics_recall_clear_and_exit_commands_work() {
     tui.wait_for("Measured", WAIT);
 
     tui.clear_output();
+    tui.wait_idle(WAIT);
     tui.submit("/recall command history prompt marker");
     tui.wait_for("matches", WAIT);
     tui.wait_for("command history prompt marker", WAIT);

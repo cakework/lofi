@@ -2818,10 +2818,12 @@ fn resume_picker_shows_transcript_previews() {
     tui.submit("picker preview first prompt");
     tui.wait_for("picker preview first answer", WAIT);
     fixture.wait_for_event_count("turn_end", 1);
+    tui.wait_idle(WAIT);
     tui.submit("/new");
     tui.submit("picker preview second prompt");
     tui.wait_for("picker preview second answer", WAIT);
-    fixture.wait_for_event_count("turn_end", 1);
+    fixture.wait_for_event_count("turn_end", 2);
+    tui.wait_idle(WAIT);
 
     tui.submit("/resume");
     tui.wait_for("Resume a session", WAIT);
