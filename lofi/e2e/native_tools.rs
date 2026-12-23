@@ -453,17 +453,25 @@ return { read, bash, full, timedBash, escape, ambiguous };
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn every_background_job_api_reports_output_status_notify_and_kill() {
     let server = MockServer::start(vec![
         tool_response(
             "job-api-call",
             r#"
+const settle = async (id) => {
+  for (let i = 0; i < 100; i++) {
+    const status = await lofi.jobStatus({ id });
+    if (status.state !== "running") return status;
+    await lofi.bash({ cmd: "sleep 0.05", steer: false });
+  }
+  return await lofi.jobStatus({ id });
+};
 const first = await lofi.jobSpawn({ cmd: "printf job-page-one; sleep 0.2; printf job-page-two", notify: false });
 const notify = await lofi.jobNotify({ id: first.id, enabled: true, intervalMs: 1, changed: false });
 const silenced = await lofi.jobNotify({ id: first.id, enabled: false });
 const running = await lofi.jobStatus({ id: first.id });
-await lofi.bash({ cmd: "sleep 0.3", steer: false });
-const done = await lofi.jobStatus({ id: first.id });
+const done = await settle(first.id);
 const page1 = await lofi.jobRead({ id: first.id, limit: 12 });
 const page2 = await lofi.jobRead({ id: first.id, cursor: page1.cursor, limit: 100 });
 const second = await lofi.jobSpawn({ cmd: "sleep 60", notify: false });
@@ -473,19 +481,18 @@ const killedAgain = await lofi.jobKill({ id: second.id, reason: "idempotent mark
 const timed = await lofi.jobSpawn({ cmd: "sleep 60", timeoutMs: 20, notify: false });
 const failed = await lofi.jobSpawn({ cmd: "printf failed-job-marker; exit 23", notify: false });
 const large = await lofi.jobSpawn({ cmd: "yes x | head -c 70000", steer: false, notify: false });
-await lofi.bash({ cmd: "sleep 0.2", steer: false });
-const timedStatus = await lofi.jobStatus({ id: timed.id });
-const failedStatus = await lofi.jobStatus({ id: failed.id });
+const timedStatus = await settle(timed.id);
+const failedStatus = await settle(failed.id);
+await settle(large.id);
 const failedLog = await lofi.jobRead({ id: failed.id });
 const largePage = await lofi.jobRead({ id: large.id, limit: 999999 });
 const pastEnd = await lofi.jobRead({ id: large.id, cursor: 999999, limit: 1 });
 const concurrentA = await lofi.jobSpawn({ cmd: "sleep 0.05; printf concurrent-a", notify: false });
 const concurrentB = await lofi.jobSpawn({ cmd: "sleep 0.03; printf concurrent-b", notify: false });
 const concurrentC = await lofi.jobSpawn({ cmd: "sleep 0.01; printf concurrent-c", notify: false });
-await lofi.bash({ cmd: "sleep 0.1", steer: false });
-const concurrentDoneA = await lofi.jobStatus({ id: concurrentA.id });
-const concurrentDoneB = await lofi.jobStatus({ id: concurrentB.id });
-const concurrentDoneC = await lofi.jobStatus({ id: concurrentC.id });
+const concurrentDoneA = await settle(concurrentA.id);
+const concurrentDoneB = await settle(concurrentB.id);
+const concurrentDoneC = await settle(concurrentC.id);
 const list = await lofi.jobList();
 const missing = {
   status: await lofi.jobStatus({ id: "zzzz" }),
