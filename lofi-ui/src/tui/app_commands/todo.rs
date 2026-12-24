@@ -41,6 +41,28 @@ impl App {
         }
     }
 
+    fn todo_reminder_host_clear(&self) -> bool {
+        !self.busy()
+            && self.prompt_queue.is_empty()
+            && self.startup_notices.is_empty()
+            && self.running_jobs().is_empty()
+            && !self.has_running_subagents()
+            && self.mailbox_wake.is_none()
+            && !self.has_unclaimed_mailbox_wake()
+            && !self.modal_open()
+    }
+
+    pub(in crate::tui) fn todo_reminder_run_settled(&mut self, outcome: RunOutcome) {
+        let items = self.todos_snapshot();
+        self.todo_reminder.on_run_settled(outcome, &items);
+    }
+
+    pub(in crate::tui) fn take_todo_reminder_notice(&mut self) -> Option<String> {
+        let items = self.todos_snapshot();
+        let host_clear = self.todo_reminder_host_clear();
+        self.todo_reminder.take_notice(&items, host_clear)
+    }
+
     pub(in crate::tui) fn handle_todo_key(&mut self, k: &KeyEvent) -> bool {
         if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
             self.close_modal();

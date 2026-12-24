@@ -20,6 +20,7 @@ mod resume;
 mod run;
 mod spawn;
 mod text;
+mod todo_reminder;
 mod transcript;
 use transcript::{Transcript, TranscriptLayout};
 mod tty_events;
@@ -29,6 +30,7 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
+use todo_reminder::{RunOutcome, TodoReminder};
 #[allow(clippy::wildcard_imports)]
 use {input::*, replay::*, resume::*, spawn::*, text::*};
 
@@ -277,6 +279,7 @@ pub(crate) struct App {
     resumed_todos: Vec<lofi_types::TodoItem>,
     /// Collapse the pinned live checklist above the input to one summary row.
     todo_compact: bool,
+    todo_reminder: TodoReminder,
     /// Jobs a resumed transcript opened but never closed. They are gone
     /// with the previous process, so the jobs tab lists them as stale.
     stale_jobs: Vec<OutstandingJob>,
@@ -347,6 +350,7 @@ impl App {
     ) -> Result<()> {
         self.lifecycle
             .restore_history(cursor, index, history_start)?;
+        self.todo_reminder.reset();
         self.transcript.clear();
         self.expanded_details.clear();
         self.detail_focus = None;

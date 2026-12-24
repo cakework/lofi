@@ -171,7 +171,8 @@ pub(super) fn todo_rows(cx: &Cx, todos: &[lofi_types::TodoItem], compact: bool) 
     ));
 
     let shown = todos.len().min(MAX_LIVE_TODO_ROWS);
-    for item in &todos[..shown] {
+    let has_more = todos.len() > shown;
+    for (index, item) in todos.iter().take(shown).enumerate() {
         let glyph = todo_status_glyph(item.status);
         let (icon_style, title_style) = match item.status {
             lofi_types::TodoStatus::Done => (Style::new().fg(t.success), t.subtle_style()),
@@ -182,19 +183,24 @@ pub(super) fn todo_rows(cx: &Cx, todos: &[lofi_types::TodoItem], compact: bool) 
             lofi_types::TodoStatus::Failed => (Style::new().fg(t.error), Style::new().fg(t.error)),
             lofi_types::TodoStatus::Skipped => (t.subtle_style(), t.subtle_style()),
         };
-        let prefix = format!("  {glyph} ");
-        let title_room = body_w.saturating_sub(prim::width(&prefix));
+        let branch = if !has_more && index + 1 == shown {
+            "└ "
+        } else {
+            "├ "
+        };
+        let title_room = body_w.saturating_sub(prim::width(branch) + 2);
         let title = clip(&prim::one_line(&item.title), title_room);
         out.push(prim::rline(
             gutter(),
             vec![
-                Span::styled(prefix, icon_style),
+                Span::styled(branch, t.subtle_style()),
+                Span::styled(format!("{glyph} "), icon_style),
                 Span::styled(title, title_style),
             ],
         ));
     }
-    if todos.len() > shown {
-        let more = format!("  … +{} more (/todo)", todos.len() - shown);
+    if has_more {
+        let more = format!("└ … +{} more (/todo)", todos.len() - shown);
         out.push(prim::rline(
             gutter(),
             vec![Span::styled(clip(&more, body_w), t.subtle_style())],

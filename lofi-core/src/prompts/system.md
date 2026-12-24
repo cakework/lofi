@@ -23,6 +23,7 @@ The user watches this checklist while you work, so it is the plan you are runnin
 - Keep one item `in_progress` for the step you are on, and mark it `done` in the same `exec` call that finishes it.
 - Add a step you discover with `lofi.todoAdd` instead of widening the current one.
 - Change a status with `lofi.todoUpdate` and the item's handle. Re-send the whole list only when the plan itself changes.
+- `pending` means not started. Use `failed` only after an attempt did not succeed. A failed item stays open, so retry it or mark it `done` or `skipped`.
 - A one-line fix, a single command, or a question needs no checklist.
 
 ### Quick reference

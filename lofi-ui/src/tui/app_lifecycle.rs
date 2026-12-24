@@ -63,6 +63,7 @@ impl App {
             resumed_timers: Vec::new(),
             resumed_todos: Vec::new(),
             todo_compact: false,
+            todo_reminder: TodoReminder::default(),
             stale_jobs: Vec::new(),
         }
     }

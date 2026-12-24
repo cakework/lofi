@@ -298,6 +298,8 @@ Set the session task checklist. An item keeps the id it had when its title comes
 **Parameters:**
 - `items` (array, required) — at most 50 entries; each entry is a title string (defaulting to `"pending"`) or `{ title, status?, note? }`. Pass `[]` to clear the checklist. `status` is `"pending"`, `"in_progress"`, `"done"`, `"skipped"`, or `"failed"`. `title` is at most 200 characters; `note` is at most 500 characters.
 
+Status meanings: `pending` is not started, `in_progress` is being worked on, `done` is complete, `skipped` is deliberately not done and settled, and `failed` is attempted and unsuccessful. A `failed` item stays open, so it remains visible and requires a retry, `done`, or `skipped`.
+
 **Returns:** `{ ok, items }` — each item is `{ id, title, status, note? }`. Multiple items may be `"in_progress"` concurrently. Unavailable inside child subagents (`{ ok: false, status: "unavailable", error }`). Changes render live in the TUI above the prompt and hide once every item is done or skipped (`/todo` still lists them all), persist in the session transcript (restored on `--resume` and `/tree` rollback), and survive compaction in the `[Tasks]` summary section.
 
 ## lofi.todoUpdate({ id, status?, title?, note? } | { updates })
@@ -316,7 +318,7 @@ Append or insert one task checklist item.
 
 **Parameters:**
 - `title` (string, required) — non-empty, at most 200 characters.
-- `status` (string, optional, default `"pending"`) — `"pending"`, `"in_progress"`, `"done"`, `"skipped"`, or `"failed"`.
+- `status` (string, optional, default `"pending"`) — `"pending"`, `"in_progress"`, `"done"`, `"skipped"`, or `"failed"`, with the meanings defined under `lofi.todoSet`.
 - `after` (string, optional) — handle of the existing item to insert immediately after; omit to append.
 - `note` (string, optional) — at most 500 characters.
 

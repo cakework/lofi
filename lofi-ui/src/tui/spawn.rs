@@ -102,6 +102,9 @@ pub(super) fn spawn_agent_run(
     prompt: Option<String>,
     prompt_kind: lofi_types::PromptKind,
 ) {
+    if prompt.is_some() && prompt_kind == lofi_types::PromptKind::User {
+        app.todo_reminder.on_user_prompt();
+    }
     let run_model = app.run_model();
     let system_prompt = app.system_prompt.clone();
     let mut session_sink = app.session.sink.clone();
