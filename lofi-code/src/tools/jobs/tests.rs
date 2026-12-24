@@ -187,6 +187,49 @@ fn shutdown_cancels_every_running_job() {
     }
 }
 
+#[tokio::test]
+async fn shutdown_drops_release_hooks_so_killed_jobs_stay_stale() {
+    let registry = JobRegistry::new();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let handle = handle_with(
+        NotifyOpts::terminal_only(),
+        log.path().to_string_lossy().into_owned(),
+    );
+    let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let called = Arc::clone(&releases);
+    *handle.on_release.lock().unwrap() = Some(Arc::new(move |_, _| {
+        called.fetch_add(1, Ordering::SeqCst);
+    }));
+    let mut command = tokio::process::Command::new("sleep");
+    command.arg("30").process_group(0);
+    let child = command.spawn().unwrap();
+    handle.data.lock().unwrap().pid = child.id();
+    let generation = registry.inner.generation.load(Ordering::SeqCst);
+    {
+        let mut jobs = registry.inner.jobs.lock().unwrap();
+        jobs.insert(1, handle.clone());
+    }
+
+    registry.shutdown();
+
+    assert!(
+        handle.on_release.lock().unwrap().is_none(),
+        "shutdown must take the release hook before a driver can run it"
+    );
+    let driver = super::driver::run_job(
+        Arc::downgrade(&registry.inner),
+        handle.clone(),
+        child,
+        None,
+        generation,
+        None,
+        crate::BashEnv::default(),
+    );
+    driver.await;
+    assert!(handle.data.lock().unwrap().settled, "driver must settle");
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn active_items_lists_running_jobs_and_finished_ones_with_a_queued_notice() {
     let registry = JobRegistry::new();
