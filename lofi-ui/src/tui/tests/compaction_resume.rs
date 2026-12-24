@@ -347,6 +347,7 @@ fn working_status_is_replaced_in_place_by_done_status() {
         cost: 0.0,
         usage: Usage::default(),
         stop_reason: None,
+        safety_stop: false,
     });
 
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();

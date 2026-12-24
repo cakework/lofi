@@ -529,6 +529,7 @@ fn resize_keeps_nav_cursor_on_exec_header_across_wrap() {
         cost: 0.0,
         usage: Usage::default(),
         stop_reason: None,
+        safety_stop: false,
     });
     // A second turn so the first is frozen (exercises the frozen-render path).
     push_turn(&mut a);

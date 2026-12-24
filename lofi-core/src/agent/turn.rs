@@ -21,6 +21,8 @@ pub(crate) struct TurnTerminal {
     pub cost: f64,
     pub usage: Usage,
     pub stop_reason: Option<StopReason>,
+    /// Whether a core safety limit ended the turn.
+    pub safety_stop: bool,
     /// Byte range the turn committed to the transcript, when it wrote one.
     pub committed: Option<(u64, u64)>,
 }
@@ -87,6 +89,7 @@ pub(crate) async fn emit_terminal(tx: &Sender<AgentEvent>, terminal: TurnTermina
         cost,
         usage,
         stop_reason,
+        safety_stop,
         committed,
     } = terminal;
     if tx.is_closed() || matches!(outcome, TurnOutcome::Detached) {
@@ -108,6 +111,7 @@ pub(crate) async fn emit_terminal(tx: &Sender<AgentEvent>, terminal: TurnTermina
                 cost,
                 usage,
                 stop_reason,
+                safety_stop,
             })
             .await
         }

@@ -1142,6 +1142,7 @@ fn turn_end_updates_usage() {
             cache_write_tokens: 0,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     assert_eq!(a.usage.total_in, 10);
     assert_eq!(a.usage.total_out, 20);
@@ -1229,6 +1230,7 @@ fn round_usage_updates_totals_per_round() {
             cache_write_tokens: 0,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     assert!((a.usage.cost - 0.03).abs() < 1e-9);
     assert_eq!(a.usage.turn_cost, 0.0);
@@ -1255,6 +1257,7 @@ fn turn_end_folds_bundled_totals_on_resume_path() {
             cache_write_tokens: 0,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     assert!((a.usage.cost - 0.05).abs() < 1e-9);
     assert_eq!(a.usage.total_in, 10);

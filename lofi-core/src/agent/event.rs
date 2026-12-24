@@ -97,6 +97,10 @@ pub enum AgentEvent {
         /// Provider-reported stop reason of the turn's final round. Mirrors
         /// the value persisted in the transcript's `TurnEnd` marker.
         stop_reason: Option<lofi_types::StopReason>,
+        /// True when a core safety limit ended the turn, not the model. This
+        /// is a live-only signal: the transcript does not persist it, and
+        /// replay sets it to `false`.
+        safety_stop: bool,
     },
     TurnFailed {
         model: RunModel,

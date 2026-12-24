@@ -229,6 +229,7 @@ fn footer_shows_ctx_after_usage() {
             cache_write_tokens: 0,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     let r: String = a
         .render_footer_left(120)
@@ -325,6 +326,7 @@ fn external_context_is_separate_from_turn_token_totals() {
             ..Usage::default()
         },
         stop_reason: None,
+        safety_stop: false,
     });
     assert!(footer(&a).contains("context 53k/128k"));
     assert_eq!(a.usage.total_in, 100_000);
@@ -430,6 +432,7 @@ fn footer_and_header_show_cost_and_usage() {
             cache_write_tokens: 0,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     let footer: String = a
         .render_footer_left(120)
@@ -474,6 +477,7 @@ fn footer_shows_cache_percentage_without_cumulative_cache_counts() {
             cache_write_tokens: 200_000,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     let footer: String = a
         .render_footer_left(120)
@@ -500,6 +504,7 @@ fn footer_left_hides_labels_then_elements_when_narrow() {
             cache_write_tokens: 200_000,
         },
         stop_reason: None,
+        safety_stop: false,
     });
     let footer = |a: &App, width: usize| {
         a.render_footer_left(width)

@@ -169,6 +169,7 @@ fn slash_clear_help_session_resume_new() {
             ..Usage::default()
         },
         stop_reason: None,
+        safety_stop: false,
     });
     assert_eq!(a.usage.total_in, 321);
     assert_eq!(a.usage.total_out, 123);

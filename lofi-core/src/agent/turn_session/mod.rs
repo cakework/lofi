@@ -275,6 +275,7 @@ pub async fn run(
             }
         }
         if let Some(message) = recovery_round_exceeded(&mut recovery_rounds) {
+            io.events().accounting().set_safety_stop();
             match record_notice(&mut driver_view, &io, messages, message).await {
                 Ok(true) => {}
                 Ok(false) => break 'turn Ok(TurnOutcome::Detached),
@@ -680,11 +681,14 @@ async fn repair_round(
     }
     Ok(match plan.action {
         RecoveryAction::Continue => None,
-        RecoveryAction::Stop => Some(if io.events().is_closed() {
-            TurnOutcome::Detached
-        } else {
-            TurnOutcome::Finished
-        }),
+        RecoveryAction::Stop => {
+            io.events().accounting().set_safety_stop();
+            Some(if io.events().is_closed() {
+                TurnOutcome::Detached
+            } else {
+                TurnOutcome::Finished
+            })
+        }
     })
 }
 
@@ -831,12 +835,13 @@ async fn finish(
         }
     };
     driver.settle(io, Settlement { recorded, leaf }).await;
-    let (cost, usage, stop_reason) = {
+    let (cost, usage, stop_reason, safety_stop) = {
         let accounting = io.events().accounting();
         (
             accounting.cost(),
             accounting.usage(),
             accounting.stop_reason(),
+            accounting.safety_stop(),
         )
     };
     emit_terminal(
@@ -848,6 +853,7 @@ async fn finish(
             cost,
             usage,
             stop_reason,
+            safety_stop,
             committed,
         },
     )
@@ -855,5 +861,188 @@ async fn finish(
     match err.or(record_error) {
         Some(error) => Err(error),
         None => Ok(outcome),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use futures::stream::{self, BoxStream};
+    use lofi_providers::{Provider, ToolSchema};
+    use lofi_types::{Api, Model, StreamingEvent, Usage};
+
+    use super::super::Agent;
+    use super::*;
+
+    struct Script(Mutex<std::vec::IntoIter<Vec<StreamingEvent>>>);
+
+    #[async_trait]
+    impl Provider for Script {
+        async fn stream(
+            &self,
+            _model: &Model,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+        ) -> Result<BoxStream<'static, Result<StreamingEvent>>> {
+            let round = self.0.lock().unwrap().next().unwrap_or_default();
+            Ok(Box::pin(stream::iter(round.into_iter().map(Ok))))
+        }
+    }
+
+    fn done(stop_reason: StopReason) -> StreamingEvent {
+        StreamingEvent::Done {
+            usage: Usage::default(),
+            stop_reason: Some(stop_reason),
+        }
+    }
+
+    fn answer() -> Vec<StreamingEvent> {
+        vec![
+            StreamingEvent::TextDelta("answer".into()),
+            done(StopReason::EndTurn),
+        ]
+    }
+
+    /// Reasoning that repeats, so the loop guard stops the round mid-stream.
+    fn looping() -> Vec<StreamingEvent> {
+        vec![StreamingEvent::ThinkingDelta("abcdefghij".repeat(30))]
+    }
+
+    /// Run one scripted turn. Returns the `safety_stop` of its `TurnEnd`, and
+    /// the text of the notices and answers it published.
+    async fn run_scripted(
+        rounds: Vec<Vec<StreamingEvent>>,
+        max_retries: u32,
+        preempt: bool,
+    ) -> (bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let model = Model {
+            id: "m".into(),
+            name: "m".into(),
+            provider: "p".into(),
+            api: Api::OpenAiCompletions,
+            reasoning: false,
+            thinking: lofi_types::ThinkingLevel::Off,
+            service_tier: lofi_types::ServiceTier::Auto,
+            supports_image: false,
+            context_window: None,
+            max_tokens: None,
+            base_url: None,
+            input_price: None,
+            output_price: None,
+            cache_read_price: None,
+            cache_write_price: None,
+            per_request_price: None,
+        };
+        let agent = Agent::from_executor(
+            Box::new(Script(Mutex::new(rounds.into_iter()))),
+            model,
+            ToolExecutor::in_memory(dir.path().to_path_buf()),
+            "sys".into(),
+            lofi_types::CompactionConfig::default(),
+        )
+        .with_retry(crate::retry::RetryPolicy {
+            max_retries,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        Box::pin(agent.run_turn(
+            &mut Vec::new(),
+            TurnRequest::prompt("go".into(), PromptKind::User),
+            tx,
+            None,
+            RunControls {
+                cancel: None,
+                preempt: Some(Arc::new(AtomicBool::new(preempt))),
+            },
+        ))
+        .await
+        .unwrap();
+        let mut safety_stop = None;
+        let mut published = String::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AgentEvent::TurnEnd {
+                    safety_stop: flag, ..
+                } => safety_stop = Some(flag),
+                AgentEvent::Prompt { prompt: text, .. } | AgentEvent::Text(text) => {
+                    published.push_str(&text);
+                }
+                _ => {}
+            }
+        }
+        (safety_stop.unwrap(), published)
+    }
+
+    #[tokio::test]
+    async fn a_completed_turn_is_not_a_safety_stop() {
+        let (safety_stop, published) = run_scripted(vec![answer()], 0, false).await;
+        assert!(published.contains("answer"));
+        assert!(!safety_stop);
+
+        // A repair that lets the turn finish is not a stop.
+        let (safety_stop, published) = run_scripted(vec![looping(), answer()], 0, false).await;
+        assert!(published.contains("potential loop"), "{published}");
+        assert!(published.contains("answer"));
+        assert!(!safety_stop);
+    }
+
+    #[tokio::test]
+    async fn a_preempted_turn_is_not_a_safety_stop() {
+        let tool_round = vec![
+            StreamingEvent::ToolUseStart {
+                id: "t1".into(),
+                name: "exec".into(),
+            },
+            StreamingEvent::ToolUseInputDelta {
+                id: "t1".into(),
+                delta: r#"{"code":"return 1","description":"run code"}"#.into(),
+            },
+            StreamingEvent::ToolUseEnd { id: "t1".into() },
+            done(StopReason::ToolUse),
+        ];
+        let (safety_stop, published) = run_scripted(vec![tool_round, answer()], 0, true).await;
+        assert!(!published.contains("answer"), "{published}");
+        assert!(!safety_stop);
+    }
+
+    #[tokio::test]
+    async fn the_recovery_round_cap_is_a_safety_stop() {
+        // Each retry is a round without progress, so the cap trips before
+        // the retry budget ends.
+        let failures = MAX_RECOVERY_ROUNDS + 1;
+        let error = vec![StreamingEvent::Error("HTTP 500 transient".into())];
+        let (safety_stop, published) =
+            run_scripted(vec![error; failures], failures as u32, false).await;
+        assert!(published.contains("recovery rounds"), "{published}");
+        assert!(safety_stop);
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_a_returned_exchange_is_a_safety_stop() {
+        let filtered = vec![
+            StreamingEvent::ThinkingDelta("filtered reasoning".into()),
+            done(StopReason::Other),
+        ];
+        let (safety_stop, published) = run_scripted(vec![filtered], 0, false).await;
+        assert!(
+            published.contains("provider ended generation"),
+            "{published}"
+        );
+        assert!(safety_stop);
+    }
+
+    #[tokio::test]
+    async fn a_mid_stream_loop_stop_is_a_safety_stop() {
+        let (safety_stop, published) = run_scripted(vec![looping(), looping()], 0, false).await;
+        assert!(published.contains("loop recovery failed"), "{published}");
+        assert!(safety_stop);
     }
 }

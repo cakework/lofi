@@ -458,6 +458,12 @@ impl Mailbox {
                         .filter_map(|message| message["seq"].as_u64())
                         .collect();
                     let _ = self.append(&json!({ "kind": "receive", "by": me, "seqs": seqs }));
+                    // Mail the turn read needs no wake. A wake that a
+                    // broadcast lag dropped is never claimed, so it would
+                    // stay pending for good.
+                    if me == PARENT_ADDRESS && st.inboxes.get(me).is_none_or(VecDeque::is_empty) {
+                        st.parent_wake_unclaimed = false;
+                    }
                 }
                 (out, ended)
             };
@@ -832,6 +838,26 @@ mod tests {
         );
         assert!(mailbox.claim_parent_wake());
         assert_eq!(lock(&seen).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_drain_clears_a_wake_the_host_never_received() {
+        // No sink: the broadcast that carried the wake was dropped, so the
+        // host never claims it.
+        let mailbox = mailbox();
+        for body in ["one", "two"] {
+            mailbox.send(
+                "child-a",
+                false,
+                &json!({ "to": PARENT_ADDRESS, "body": body }),
+            );
+        }
+        mailbox
+            .receive(PARENT_ADDRESS, &json!({ "limit": 1 }))
+            .await;
+        assert!(mailbox.parent_wake_unclaimed(), "mail is still unread");
+        mailbox.receive(PARENT_ADDRESS, &json!({})).await;
+        assert!(!mailbox.parent_wake_unclaimed());
     }
 
     #[tokio::test]
