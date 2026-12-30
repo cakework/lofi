@@ -300,17 +300,20 @@ pub(crate) fn default_true() -> bool {
 }
 
 /// Per-api-type endpoint configuration: the endpoint `path` joined onto the
-/// provider `base_url`, and optional pricing-field overrides. Keyed by the
-/// internal [`Api`] identifier (e.g. `openai-completions`), so the `api`
-/// itself is derived from the key — the mapping only carries the bits that
-/// vary per endpoint within one provider. Lives on the provider and applies
-/// to **both** static and auto-discovered models.
+/// provider `base_url`, optional pricing-field overrides, and an optional
+/// default `max_tokens`. Keyed by the internal [`Api`] identifier (e.g.
+/// `openai-completions`), so the `api` itself is derived from the key — the
+/// mapping only carries the bits that vary per endpoint within one provider.
+/// Lives on the provider and applies to **both** static and auto-discovered
+/// models.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiTypeMapping {
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
     pub pricing_field_mappings: Option<PricingFieldMappings>,
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
 }
 
 /// Maps a remote api-type vocabulary (the strings a `/v1/models` endpoint
@@ -456,6 +459,8 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub auto_models: Option<AutoModelsConfig>,
     #[serde(default)]
+    pub max_tokens: Option<u64>,
+    #[serde(default)]
     pub no_auth: bool,
     #[serde(default = "default_response_start_timeout_ms")]
     pub response_start_timeout_ms: u64,
@@ -517,5 +522,24 @@ impl ProviderConfig {
             .get(key)
             .and_then(|m| m.pricing_field_mappings.as_ref())
             .unwrap_or(&self.pricing_field_mappings)
+    }
+
+    #[must_use]
+    pub fn resolve_max_tokens(
+        &self,
+        api_type: Option<&str>,
+        model_max_tokens: Option<u64>,
+    ) -> Option<u64> {
+        if let Some(max_tokens) = model_max_tokens {
+            return Some(max_tokens);
+        }
+        let default_key = self.default_api_type_key();
+        let key = api_type.unwrap_or(&default_key);
+        let canonical = self.resolve_api(api_type).id();
+        self.api_types
+            .get(key)
+            .or_else(|| self.api_types.get(canonical))
+            .and_then(|m| m.max_tokens)
+            .or(self.max_tokens)
     }
 }

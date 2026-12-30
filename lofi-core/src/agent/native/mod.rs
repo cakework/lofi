@@ -213,6 +213,14 @@ impl Agent {
         ((prompt + schema) / 4) as u64
     }
 
+    fn estimated_input_tokens(&self, messages: &[Message]) -> u64 {
+        messages
+            .iter()
+            .map(|message| crate::compact::estimate_message_tokens(message) as u64)
+            .sum::<u64>()
+            .saturating_add(self.request_overhead_tokens(messages))
+    }
+
     fn injected_system_message(&self, messages: &[Message]) -> Option<Message> {
         if !self.injects_system_prompt(messages) {
             return None;
@@ -243,7 +251,11 @@ impl Agent {
         // (max_tokens < context_window - input_tokens) never reject the
         // request. The fill of the prior round is the best in-hand estimate of
         // this request's input.
-        model.max_tokens = self.clipped_max_tokens(io.fill());
+        let input_tokens = io
+            .fill()
+            .unwrap_or(0)
+            .max(self.estimated_input_tokens(messages));
+        model.max_tokens = self.clipped_max_tokens((input_tokens > 0).then_some(input_tokens));
         if cancel.is_cancelled() {
             return Err(ExchangeFailure::stopped(Error::Cancelled));
         }
@@ -574,11 +586,7 @@ impl Agent {
             // A report covers the round that sent it, not the tool results
             // the rounds after it appended, so the history is the floor too,
             // with the prompt and schema the next request adds to it.
-            let history: u64 = messages
-                .iter()
-                .map(|message| crate::compact::estimate_message_tokens(message) as u64)
-                .sum::<u64>()
-                + self.request_overhead_tokens(messages);
+            let history = self.estimated_input_tokens(messages);
             let carried = sink.accounting().fill().unwrap_or(0).max(history);
             sink.accounting()
                 .note_fill_floor(carried.saturating_add(kept));

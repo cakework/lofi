@@ -222,10 +222,12 @@ fn build_anthropic_request<'a>(
     req.insert("model".to_string(), Value::String(model.id.clone()));
     req.insert("messages".to_string(), Value::Array(msgs));
     req.insert("stream".to_string(), Value::Bool(true));
-    req.insert(
-        "max_tokens".to_string(),
-        json!(model.max_tokens.unwrap_or(4096)),
-    );
+    let max_tokens = model.max_tokens.unwrap_or_else(|| {
+        lofi_types::Api::AnthropicMessages
+            .default_max_tokens(&model.thinking)
+            .unwrap_or(lofi_types::ANTHROPIC_DEFAULT_MAX_TOKENS)
+    });
+    req.insert("max_tokens".to_string(), json!(max_tokens));
     if let Some(effort) = anthropic_effort(&model.thinking) {
         // `effort` lives in `output_config`, not on `thinking` — Anthropic
         // rejects the nested shape with
@@ -580,6 +582,32 @@ mod tests {
         assert!(build_anthropic_request(&model(), &[], &[])
             .get("thinking")
             .is_none());
+    }
+
+    #[test]
+    fn request_uses_thinking_aware_default_max_tokens() {
+        let mut off = model();
+        off.max_tokens = None;
+        off.thinking = ThinkingLevel::Off;
+        let req = build_anthropic_request(&off, &[], &[]);
+        assert_eq!(req["max_tokens"], lofi_types::ANTHROPIC_DEFAULT_MAX_TOKENS);
+
+        for level in [ThinkingLevel::Medium, ThinkingLevel::High] {
+            let mut m = model();
+            m.max_tokens = None;
+            m.thinking = level;
+            let req = build_anthropic_request(&m, &[], &[]);
+            assert_eq!(
+                req["max_tokens"],
+                lofi_types::ANTHROPIC_THINKING_DEFAULT_MAX_TOKENS
+            );
+        }
+
+        let mut explicit = model();
+        explicit.max_tokens = Some(8192);
+        explicit.thinking = ThinkingLevel::High;
+        let req = build_anthropic_request(&explicit, &[], &[]);
+        assert_eq!(req["max_tokens"], 8192);
     }
 
     #[test]

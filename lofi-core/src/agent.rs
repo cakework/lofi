@@ -374,13 +374,23 @@ impl Agent {
     /// Effective `max_tokens` for the next request, clipped so the request
     /// cannot demand more output than the remaining context window. Some
     /// providers reject `max_tokens >= context_window - input_tokens`; the
-    /// prior round's [`Usage::context_tokens`] approximates the next
-    /// request's input. Returns `None` (omit the field) when the
-    /// window or model cap is unknown.
+    /// prior round's [`Usage::context_tokens`] (floored by the estimated
+    /// request size) approximates the next request's input. Returns `None`
+    /// (omit the field) when the window or model cap is unknown, except on
+    /// protocols that require `max_tokens` on the wire.
     #[must_use]
     fn clipped_max_tokens(&self, prev_input_tokens: Option<u64>) -> Option<u64> {
-        let cap = self.max_output_tokens.or(self.model.max_tokens)?;
-        let window = self.model.context_window?;
+        let required_default = self.model.api.default_max_tokens(&self.model.thinking);
+        let cap = self
+            .max_output_tokens
+            .or(self.model.max_tokens)
+            .or(required_default)?;
+        let Some(window) = self.model.context_window else {
+            // Protocols that require `max_tokens` on the wire must keep their
+            // resolved cap when `context_window` is unknown instead of dropping
+            // an explicit cap back to the transport fallback.
+            return required_default.is_some().then_some(cap);
+        };
         let input = prev_input_tokens.unwrap_or(0);
         let headroom = window.saturating_sub(input);
         (headroom > 0).then(|| cap.min(headroom))

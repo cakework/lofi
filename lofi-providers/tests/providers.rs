@@ -59,6 +59,7 @@ fn cfg(api: Api, base_url: String) -> ProviderConfig {
         headers: None,
         models: indexmap::IndexMap::new(),
         auto_models: None,
+        max_tokens: None,
         no_auth: false,
         response_start_timeout_ms: 90_000,
         body_idle_timeout_ms: 300_000,

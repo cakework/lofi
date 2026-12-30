@@ -572,6 +572,7 @@ mod tests {
             lofi_types::ApiTypeMapping {
                 path: None,
                 pricing_field_mappings: None,
+                max_tokens: None,
             },
         );
         let mut providers = IndexMap::new();
@@ -603,6 +604,7 @@ mod tests {
                     ttl_seconds: Some(60),
                 }),
                 no_auth: false,
+                max_tokens: None,
                 response_start_timeout_ms: 90_000,
                 body_idle_timeout_ms: 300_000,
                 thinking_level: None,
