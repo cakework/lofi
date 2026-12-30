@@ -303,6 +303,7 @@ mod tests {
             cost: 0.75,
             usage: Usage::default(),
             stop_reason: Some(StopReason::EndTurn),
+            safety_stop: false,
         });
 
         let record = summary.record(9999);
@@ -342,6 +343,7 @@ mod tests {
             cost: 0.1,
             usage: Usage::default(),
             stop_reason: Some(StopReason::EndTurn),
+            safety_stop: false,
         });
 
         let record = summary.record(20);
@@ -375,6 +377,7 @@ mod tests {
             cost: 0.4,
             usage: Usage::default(),
             stop_reason: Some(StopReason::EndTurn),
+            safety_stop: false,
         });
         // A broken stdout pipe fails the run after the turn settled.
         summary.note_error("write the stream: broken pipe");
@@ -477,6 +480,7 @@ mod tests {
                 ..Usage::default()
             },
             stop_reason: Some(StopReason::EndTurn),
+            safety_stop: false,
         });
 
         let record = summary.record(35);

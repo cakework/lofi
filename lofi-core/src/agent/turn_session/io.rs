@@ -323,6 +323,7 @@ pub(crate) struct Accounting {
     /// the next one, which no usage report billed.
     fill_floor: u64,
     stop_reason: Option<StopReason>,
+    safety_stop: bool,
     tool_elapsed: Vec<(String, u64)>,
     thinking_elapsed: Vec<u64>,
 }
@@ -364,6 +365,14 @@ impl Accounting {
 
     pub(crate) fn stop_reason(&self) -> Option<StopReason> {
         self.stop_reason
+    }
+
+    pub(crate) fn set_safety_stop(&mut self) {
+        self.safety_stop = true;
+    }
+
+    pub(crate) fn safety_stop(&self) -> bool {
+        self.safety_stop
     }
 
     /// The snapshot the session recorder stamps on a turn marker.

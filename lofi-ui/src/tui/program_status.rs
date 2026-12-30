@@ -606,6 +606,7 @@ mod tests {
             cost: 0.0,
             usage: lofi_types::Usage::default(),
             stop_reason: None,
+            safety_stop: false,
         }
     }
 
@@ -803,6 +804,7 @@ mod tests {
             cost: 0.0,
             usage: lofi_types::Usage::default(),
             stop_reason: None,
+            safety_stop: false,
         };
         let Some(done) = settled(&event) else {
             panic!("a finished turn settles");

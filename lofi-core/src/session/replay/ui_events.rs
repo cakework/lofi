@@ -288,6 +288,7 @@ fn replay_visible_events(visible: &[&SessionEvent], mut emit: impl FnMut(AgentEv
                     cost: *cost,
                     usage: *usage,
                     stop_reason: *stop_reason,
+                    safety_stop: false,
                 });
             }
             SessionEventKind::TurnFailed {

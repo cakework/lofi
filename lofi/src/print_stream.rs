@@ -70,6 +70,7 @@ pub(crate) fn encode(event: &AgentEvent) -> Option<Value> {
             cost,
             usage,
             stop_reason,
+            safety_stop: _,
         } => json!({
             "type": "turn_end",
             "model": model_json(model),
@@ -322,6 +323,7 @@ mod tests {
                     cost: 0.75,
                     usage: usage(),
                     stop_reason: Some(StopReason::EndTurn),
+                    safety_stop: false,
                 },
                 AgentEvent::TurnFailed {
                     model: model(),
@@ -444,6 +446,7 @@ mod tests {
                 cost: 0.5,
                 usage: usage(),
                 stop_reason: Some(StopReason::EndTurn),
+                safety_stop: false,
             },
         ];
         let mut encoded = Vec::new();
