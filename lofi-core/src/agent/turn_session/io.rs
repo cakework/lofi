@@ -381,28 +381,6 @@ impl Accounting {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cut_raises_the_fill_until_a_round_reports() {
-        let mut accounting = Accounting::default();
-        accounting.note_fill_floor(50_000);
-        assert_eq!(accounting.fill(), Some(50_000));
-        // A later cut adds the request the next round carries.
-        accounting.note_fill_floor(50_000 + 4_000);
-        assert_eq!(accounting.fill(), Some(54_000));
-        // A report covers the whole request, so the estimate is spent.
-        let reported = Usage {
-            input_tokens: 900,
-            ..Usage::default()
-        };
-        accounting.record_round_usage(0.0, reported);
-        assert_eq!(accounting.fill(), Some(reported.context_tokens()));
-    }
-}
-
 /// The span covering both ranges, when there is one.
 pub(super) fn merge_range(
     first: Option<(u64, u64)>,
@@ -882,5 +860,27 @@ impl TurnIo {
 
     pub(crate) fn elapsed_ms(&self) -> u64 {
         self.inner.turn_start.elapsed().as_millis() as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_raises_the_fill_until_a_round_reports() {
+        let mut accounting = Accounting::default();
+        accounting.note_fill_floor(50_000);
+        assert_eq!(accounting.fill(), Some(50_000));
+        // A later cut adds the request the next round carries.
+        accounting.note_fill_floor(50_000 + 4_000);
+        assert_eq!(accounting.fill(), Some(54_000));
+        // A report covers the whole request, so the estimate is spent.
+        let reported = Usage {
+            input_tokens: 900,
+            ..Usage::default()
+        };
+        accounting.record_round_usage(0.0, reported);
+        assert_eq!(accounting.fill(), Some(reported.context_tokens()));
     }
 }
