@@ -44,7 +44,7 @@ use crate::session::store::SessionCursor;
 use recovery::{
     handle_byte_budget, handle_loop_detection, handle_thinking_only_stop, notice_message,
     recovery_round_exceeded, terminal_recovery_prompt, RecoveryAction, RecoveryPlan,
-    THINKING_ONLY_PROMPT,
+    THINKING_ONLY_MAX_TOKENS_PROMPT, THINKING_ONLY_PROMPT,
 };
 
 /// Input for a new prompt or a silent hard-compaction continuation.
@@ -379,8 +379,11 @@ pub async fn run(
                         .or(byte_plan)
                 };
                 if plan.is_none() && exchange.finished {
-                    let thinking_only_prompt = (exchange.stop_reason != Some(StopReason::Other))
-                        .then_some(terminal_prompt.unwrap_or(THINKING_ONLY_PROMPT));
+                    let thinking_only_prompt = match exchange.stop_reason {
+                        Some(StopReason::Other) => None,
+                        Some(StopReason::MaxTokens) => Some(THINKING_ONLY_MAX_TOKENS_PROMPT),
+                        _ => Some(terminal_prompt.unwrap_or(THINKING_ONLY_PROMPT)),
+                    };
                     plan = handle_thinking_only_stop(
                         thinking_only_index,
                         thinking_only_prompt,
@@ -425,6 +428,7 @@ pub async fn run(
                     break Ok(TurnOutcome::Detached);
                 }
                 recovery_rounds = 0;
+                auto_continued = false;
                 // Preempt: the UI has a queued prompt and wants the current turn
                 // to end gracefully after this round so the queued prompt can be
                 // sent at the earliest opportunity.
