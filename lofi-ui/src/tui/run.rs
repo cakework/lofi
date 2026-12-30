@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 /// How many events one wake drains before it yields to the select loop.
 pub(super) const RUN_BATCH: usize = 64;
@@ -27,6 +28,7 @@ pub(super) fn drain_run_batch(
         if let Some(s) = program_status::settled(&e) {
             settled = Some(s);
         }
+        let outcome = RunOutcome::from_event(&e);
         if let AgentEvent::UserShell {
             command,
             output,
@@ -50,6 +52,9 @@ pub(super) fn drain_run_batch(
             finish_user_shell(app, result, exclude_from_context);
         } else {
             app.apply_event(e);
+        }
+        if let Some(outcome) = outcome {
+            app.todo_reminder_run_settled(outcome);
         }
         if index + 1 < RUN_BATCH {
             event = next();
@@ -337,6 +342,74 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("unknown panic")
 }
 
+/// A resumable hard-compact stop that ends without a continuation must not
+/// leave a due reminder armed to start another turn.
+pub(super) fn abandon_hard_compact_continue(app: &mut App, resume: bool) {
+    if resume {
+        app.todo_reminder_run_settled(RunOutcome::Failed);
+    }
+}
+
+/// Record a run task join failure and mute the todo reminder unless the task
+/// was a user-shell command, whose failure is not an agent turn.
+pub(super) fn record_run_join_error(app: &mut App, was_user_shell: bool, text: String) -> String {
+    app.apply_event(AgentEvent::Error(text.clone()));
+    if !was_user_shell {
+        app.todo_reminder_run_settled(RunOutcome::Failed);
+    }
+    text
+}
+
+/// Apply one message from the subagent notice channel. Returns true when the
+/// screen must be redrawn.
+fn handle_subagent_notice(
+    app: &mut App,
+    agent: Option<&BackendRef>,
+    current_run: &mut Option<RunHandle>,
+    notice: std::result::Result<lofi_core::SubagentNotice, RecvError>,
+) -> bool {
+    // Lagging skips ahead; Closed means the registry is gone, which outlives
+    // the app only in tests.
+    match notice {
+        // A mailbox wake never preempts and never joins the prompt queue:
+        // that turn may be the one that reads the mail, and a message from a
+        // child must not cut the parent's own work short. The at-rest path
+        // starts it instead.
+        Ok(notice) if notice.kind == lofi_core::SubagentNoticeKind::Mailbox => {
+            if app.has_unclaimed_mailbox_wake() {
+                app.mailbox_wake = Some(notice.text);
+                return true;
+            }
+        }
+        Ok(notice) => {
+            let queued = QueuedPrompt {
+                text: notice.text,
+                kind: lofi_types::PromptKind::Notice,
+            };
+            if app.busy() {
+                app.prompt_queue.push(queued);
+                if let Some(r) = current_run {
+                    r.preempt.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            } else if agent.is_some() {
+                spawn_prompt(app, agent, current_run, queued.text, queued.kind);
+            }
+            return true;
+        }
+        // A run notice lost to lag is recoverable through subagentStatus. An
+        // untaken mailbox wake is not: the inbox stays nonempty, so no later
+        // send raises another.
+        Err(RecvError::Lagged(_)) => {
+            if let Some(text) = app.lost_mailbox_wake() {
+                app.mailbox_wake = Some(text);
+                return true;
+            }
+        }
+        Err(RecvError::Closed) => {}
+    }
+    false
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Result<()> {
     let TuiLaunch {
@@ -558,8 +631,11 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                         attach_run_cursor(&mut app, &r.session_cursor);
                         let was_user_shell = r.user_shell.is_some();
                         if let Err(error) = r.handle.await {
-                            let text = format!("run task failed: {error}");
-                            app.apply_event(AgentEvent::Error(text.clone()));
+                            let text = record_run_join_error(
+                                &mut app,
+                                was_user_shell,
+                                format!("run task failed: {error}"),
+                            );
                             settled = program_status::Settled::failed(text);
                         }
                         app.run_finished();
@@ -597,6 +673,7 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                                             }
                                         }
                                         other => {
+                                            abandon_hard_compact_continue(&mut app, resume);
                                             if let Some(reason) = other.blocked_reason() {
                                                 app.notify(NotifyKind::Warn, reason);
                                             }
@@ -865,10 +942,42 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                 if app.background_modal().is_some() {
                     dirty = true;
                 }
+                // A subagent can finish while the tick writes the
+                // transcript. Take its notice before the gates below read
+                // the host as at rest.
+                if let Some(rx) = subagent_notice_rx.as_mut() {
+                    loop {
+                        let notice = match rx.try_recv() {
+                            Ok(notice) => Ok(notice),
+                            Err(TryRecvError::Lagged(skipped)) => Err(RecvError::Lagged(skipped)),
+                            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                        };
+                        dirty |= handle_subagent_notice(
+                            &mut app,
+                            agent.as_ref(),
+                            &mut current_run,
+                            notice,
+                        );
+                    }
+                }
                 // The only path that starts a mailbox turn: every other
                 // mailbox notice is stored and waits for this one.
                 if app.mailbox_wake.is_some() && agent.is_some() {
                     if let Some(text) = app.ready_mailbox_turn() {
+                        spawn_prompt(
+                            &mut app,
+                            agent.as_ref(),
+                            &mut current_run,
+                            text,
+                            lofi_types::PromptKind::Notice,
+                        );
+                        dirty = true;
+                    }
+                }
+                // Sent directly, never queued: a queued prompt preempts the
+                // run, and a reminder must only follow a settled one.
+                if agent.is_some() {
+                    if let Some(text) = app.take_todo_reminder_notice() {
                         spawn_prompt(
                             &mut app,
                             agent.as_ref(),
@@ -915,51 +1024,12 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
                     None => std::future::pending().await,
                 }
             } => {
-                // Lagging skips ahead; Closed means the registry is
-                // gone, which outlives the app only in tests.
-                match notice {
-                    // A mailbox wake never preempts and never joins the prompt
-                    // queue: that turn may be the one that reads the mail, and
-                    // a message from a child must not cut the parent's own
-                    // work short. The at-rest path starts it instead.
-                    Ok(notice) if notice.kind == lofi_core::SubagentNoticeKind::Mailbox => {
-                        if app.has_unclaimed_mailbox_wake() {
-                            app.mailbox_wake = Some(notice.text);
-                            dirty = true;
-                        }
-                    }
-                    Ok(notice) => {
-                        let queued = QueuedPrompt {
-                            text: notice.text,
-                            kind: lofi_types::PromptKind::Notice,
-                        };
-                        if app.busy() {
-                            app.prompt_queue.push(queued);
-                            if let Some(r) = &current_run {
-                                r.preempt.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
-                        } else if agent.is_some() {
-                            spawn_prompt(
-                                &mut app,
-                                agent.as_ref(),
-                                &mut current_run,
-                                queued.text,
-                                queued.kind,
-                            );
-                        }
-                        dirty = true;
-                    }
-                    // A run notice lost to lag is recoverable through
-                    // subagentStatus. An untaken mailbox wake is not: the
-                    // inbox stays nonempty, so no later send raises another.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if let Some(text) = app.lost_mailbox_wake() {
-                            app.mailbox_wake = Some(text);
-                            dirty = true;
-                        }
-                    }
-                    Err(_) => {}
-                }
+                dirty |= handle_subagent_notice(
+                    &mut app,
+                    agent.as_ref(),
+                    &mut current_run,
+                    notice,
+                );
             }
             picker_load = picker_load_rx.recv() => {
                 if let Some(load) = picker_load {
@@ -970,20 +1040,22 @@ pub(crate) async fn run_loop(guard: &mut TerminalGuard, launch: TuiLaunch) -> Re
             lifecycle_result = lifecycle_rx.recv() => {
                 if let Some(result) = lifecycle_result {
                     let hard_compacted = app.apply_lifecycle_result(result);
-                    let continue_run =
-                        std::mem::take(&mut app.continue_after_hard_compact) && hard_compacted;
-                    if continue_run {
+                    let pending_continue = std::mem::take(&mut app.continue_after_hard_compact);
+                    if pending_continue && hard_compacted {
                         spawn_continue(&mut app, agent.as_ref(), &mut current_run);
-                    } else if current_run.is_none() {
-                        if let Some(queued) = app.prompt_queue.first().cloned() {
-                            app.prompt_queue.remove(0);
-                            spawn_prompt(
-                                &mut app,
-                                agent.as_ref(),
-                                &mut current_run,
-                                queued.text,
-                                queued.kind,
-                            );
+                    } else {
+                        abandon_hard_compact_continue(&mut app, pending_continue);
+                        if current_run.is_none() {
+                            if let Some(queued) = app.prompt_queue.first().cloned() {
+                                app.prompt_queue.remove(0);
+                                spawn_prompt(
+                                    &mut app,
+                                    agent.as_ref(),
+                                    &mut current_run,
+                                    queued.text,
+                                    queued.kind,
+                                );
+                            }
                         }
                     }
                     dirty = true;

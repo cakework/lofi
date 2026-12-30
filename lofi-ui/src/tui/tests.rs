@@ -33,4 +33,5 @@ mod session_tree;
 mod startup_geometry;
 mod status_and_replay;
 mod streaming;
+mod todo_reminder;
 mod yank;

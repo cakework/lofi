@@ -346,6 +346,7 @@ impl App {
         self.timers_recorded.clear();
         self.resumed_timers.clear();
         self.resumed_todos.clear();
+        self.todo_reminder.reset();
         self.stale_jobs.clear();
         if matches!(
             self.modal,

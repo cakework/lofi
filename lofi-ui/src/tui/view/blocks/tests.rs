@@ -868,9 +868,9 @@ fn live_checklist_renders_every_item_with_no_id() {
         rows,
         vec![
             "┆ Tasks 1/3",
-            "┆   ✓ Audit schema",
-            "┆   ● Wire backend",
-            "┆   ○ Write E2E",
+            "┆ ├ ✓ Audit schema",
+            "┆ ├ ● Wire backend",
+            "┆ └ ○ Write E2E",
         ]
     );
     assert_eq!(
@@ -883,6 +883,26 @@ fn live_checklist_renders_every_item_with_no_id() {
         ),
         vec!["┆ Tasks 0/1 · Wire backend"]
     );
+}
+
+#[test]
+fn live_checklist_tree_closes_the_last_row_or_more_row() {
+    assert_eq!(
+        todo_block(
+            &[todo_item("Only item", lofi_types::TodoStatus::Pending)],
+            false
+        ),
+        vec!["┆ Tasks 0/1", "┆ └ ○ Only item"]
+    );
+
+    let items: Vec<_> = (1..=12)
+        .map(|n| todo_item(&format!("Task {n}"), lofi_types::TodoStatus::Pending))
+        .collect();
+    let rows = todo_block(&items, false);
+    assert_eq!(rows.len(), 12);
+    assert_eq!(rows[1], "┆ ├ ○ Task 1");
+    assert_eq!(rows[10], "┆ ├ ○ Task 10");
+    assert_eq!(rows[11], "┆ └ … +2 more (/todo)");
 }
 
 #[test]

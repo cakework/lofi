@@ -1060,10 +1060,14 @@ fn one_pixel_png() -> Vec<u8> {
     ]
 }
 
+/// Long enough for several host ticks, so a todo reminder that was going to
+/// start a turn has sent its request.
+const REMINDER_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
 #[test]
 fn todo_checklist_renders_live_persists_across_resume_and_streams_in_print_mode() {
     let server = MockServer::start(vec![
-        // Turn 1 (TUI): set 3 items, then mark the first done and the third
+        // Turn 1 (print): set 3 items, then mark the first done and the third
         // in_progress in one call.
         tool_response(
             "todo-turn-1",
@@ -1086,47 +1090,58 @@ return updated;
 "#,
         ),
         text_response("todo turn one done"),
-        // Turn 2 (resumed TUI): verify lofi.todoList() restored from transcript.
-        tool_response("todo-turn-2", "return await lofi.todoList();"),
+        // Turn 2 (resumed TUI): verify lofi.todoList() restored from
+        // transcript, then settle every item so no reminder follows.
+        tool_response(
+            "todo-turn-2",
+            r#"
+const list = await lofi.todoList();
+await lofi.todoUpdate({
+  updates: list.items.map((item) => ({ id: item.id, status: "done" }))
+});
+return list.items.map((item) => `${item.title}:${item.status}`);
+"#,
+        ),
         text_response("todo resumed done"),
     ]);
     let fixture = Fixture::new(&server);
 
-    // Interactive TUI session: live checklist above input + footer + /todo dialog.
-    let mut tui = fixture.spawn(&[]);
-    tui.submit("track my tasks");
-    tui.wait_for("todo turn one done", WAIT);
-    tui.wait_for("Tasks 1/3", WAIT);
-    tui.wait_for("Wire backend", WAIT);
-    tui.submit("/todo");
-    tui.wait_for("Tasks (1/3)", WAIT);
-    tui.send(b"q");
-    let close_start = std::time::Instant::now();
-    while tui.screen_text().contains("Tasks (1/3)") {
-        assert!(
-            close_start.elapsed() < WAIT,
-            "timed out closing /todo modal:\n{}",
-            tui.screen_text()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    tui.submit("/quit");
-    tui.wait_exit();
+    // Print mode has no host tick, so it leaves open items without a reminder.
+    let out = fixture.output(&["--print", "track my tasks", "--session"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
-    // Resumed TUI session restores checklist from transcript TodoState.
+    // Resumed TUI session restores checklist from transcript TodoState: live
+    // checklist above input + footer + /todo dialog.
     let mut resumed = fixture.spawn(&["--continue"]);
     resumed.wait_for("Tasks 1/3", WAIT);
+    resumed.wait_for("Wire backend", WAIT);
+    std::thread::sleep(REMINDER_QUIET);
+    assert_eq!(server.request_count(), 2, "resume started a turn");
+    resumed.submit("/todo");
+    resumed.wait_for("Tasks (1/3)", WAIT);
+    resumed.send(b"q");
+    resumed.wait_gone("Tasks (1/3)", WAIT);
     resumed.submit("check restored todos");
     resumed.wait_for("todo resumed done", WAIT);
+    std::thread::sleep(REMINDER_QUIET);
     resumed.submit("/quit");
     resumed.wait_exit();
 
     let requests = server.requests();
     assert_eq!(requests.len(), 4);
-    assert!(
-        requests[3].body.contains("Audit schema") && requests[3].body.contains("Wire backend"),
-        "resumed todoList did not carry restored items: {}",
-        requests[3].body
+    let result = last_tool_result(&serde_json::from_str(&requests[3].body).unwrap());
+    assert_eq!(
+        result["value"],
+        serde_json::json!([
+            "Audit schema:done",
+            "Wire backend:in_progress",
+            "Write E2E:in_progress"
+        ]),
+        "resumed todoList did not carry restored items: {result}"
     );
 }
 
@@ -1189,6 +1204,9 @@ await lofi.todoSet({ items: ["Step A", "Step B"] });
 "#,
         ),
         text_response("todo hide planned"),
+        // The reminder turn leaves the items open. The unchanged snapshot
+        // earns no second reminder.
+        text_response("still working"),
         tool_response(
             "todo-hide-2",
             r#"
@@ -1205,7 +1223,11 @@ return await lofi.todoUpdate({
     let mut tui = fixture.spawn(&[]);
     tui.submit("plan my tasks");
     tui.wait_for("todo hide planned", WAIT);
+    tui.wait_for("still working", WAIT);
     tui.wait_for("Tasks 0/2", WAIT);
+    std::thread::sleep(REMINDER_QUIET);
+    assert_eq!(server.request_count(), 3);
+    tui.wait_for_screen("Tasks 0/2", WAIT);
     tui.submit("finish my tasks");
     tui.wait_for("todo hide done", WAIT);
     let start = std::time::Instant::now();
@@ -1234,4 +1256,61 @@ return await lofi.todoUpdate({
     }
     tui.submit("/quit");
     tui.wait_exit();
+    assert_eq!(server.request_count(), 5);
+}
+
+#[test]
+fn todo_reminder_nudges_open_items_and_stops_when_settled() {
+    let server = MockServer::start(vec![
+        tool_response(
+            "todo-nudge-1",
+            r#"
+await lofi.todoSet({
+  items: [
+    "Draft notes",
+    { title: "Run migration", status: "in_progress" },
+    { title: "Publish build", status: "failed" }
+  ]
+});
+"#,
+        ),
+        text_response("todo nudge planned"),
+        tool_response(
+            "todo-nudge-2",
+            r#"
+const list = await lofi.todoList();
+return await lofi.todoUpdate({
+  updates: list.items.map((item) => ({ id: item.id, status: "done" }))
+});
+"#,
+        ),
+        text_response("todo nudge settled"),
+    ]);
+    let fixture = Fixture::new(&server);
+
+    let mut tui = fixture.spawn(&[]);
+    tui.submit("plan my release");
+    tui.wait_for("todo nudge settled", WAIT);
+    std::thread::sleep(REMINDER_QUIET);
+    assert_eq!(server.request_count(), 4);
+    tui.submit("/quit");
+    tui.wait_exit();
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    // The titles are also in the earlier tool call, so read only the message
+    // that started the reminder turn.
+    let body: serde_json::Value = serde_json::from_str(&requests[2].body).unwrap();
+    let message = body["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(message["role"], "user", "{message}");
+    let reminder = message["content"].to_string();
+    for marker in [
+        "Todo reminder",
+        "3 open items remain (1 pending, 1 in progress, 1 failed).",
+        "Draft notes (pending)",
+        "Run migration (in_progress)",
+        "Publish build (failed)",
+    ] {
+        assert!(reminder.contains(marker), "missing {marker}: {reminder}");
+    }
 }
