@@ -594,8 +594,21 @@ mod tests {
         assert!(live.exists());
 
         drop(lease);
-        collect_abandoned_socket_dirs(root.path());
-        assert!(!live.exists());
+        // A child forked by another test can hold a copy of the open file
+        // description until it executes, which keeps the flock briefly after
+        // the close.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            collect_abandoned_socket_dirs(root.path());
+            if !live.exists() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the socket lease stayed held after close"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
