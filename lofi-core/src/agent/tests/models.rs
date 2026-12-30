@@ -77,6 +77,7 @@ fn provider(
         ApiTypeMapping {
             path: None,
             pricing_field_mappings: None,
+            max_tokens: None,
         },
     );
     ProviderConfig {
@@ -90,6 +91,7 @@ fn provider(
         headers: None,
         models,
         auto_models: None,
+        max_tokens: None,
         no_auth: false,
         response_start_timeout_ms: 90_000,
         body_idle_timeout_ms: 300_000,
@@ -741,6 +743,94 @@ fn clipped_max_tokens_none_when_window_unknown() {
     agent.max_output_tokens = None;
     // No cap at all.
     assert_eq!(agent.clipped_max_tokens(None), None);
+}
+
+#[test]
+fn clipped_max_tokens_uses_thinking_aware_anthropic_default() {
+    let root = tempdir().unwrap();
+    let mut agent = agent_with(Vec::new(), root.path());
+    agent.model.api = Api::AnthropicMessages;
+    agent.model.max_tokens = None;
+    agent.model.thinking = ThinkingLevel::Medium;
+    agent.model.context_window = Some(1_000_000);
+    assert_eq!(
+        agent.clipped_max_tokens(None),
+        Some(lofi_types::ANTHROPIC_THINKING_DEFAULT_MAX_TOKENS)
+    );
+
+    agent.model.context_window = Some(200_000);
+    assert_eq!(agent.clipped_max_tokens(Some(140_000)), Some(60_000));
+
+    agent.model.thinking = ThinkingLevel::Off;
+    assert_eq!(
+        agent.clipped_max_tokens(None),
+        Some(lofi_types::ANTHROPIC_DEFAULT_MAX_TOKENS)
+    );
+
+    agent.model.context_window = None;
+    agent.model.max_tokens = Some(32_000);
+    assert_eq!(agent.clipped_max_tokens(Some(10_000)), Some(32_000));
+}
+
+#[tokio::test]
+async fn anthropic_first_round_clips_max_tokens_from_estimated_history() {
+    struct ModelCapturingProvider {
+        seen_max_tokens: std::sync::Mutex<Vec<Option<u64>>>,
+    }
+
+    #[async_trait]
+    impl Provider for ModelCapturingProvider {
+        async fn stream(
+            &self,
+            model: &Model,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+        ) -> Result<futures::stream::BoxStream<'static, Result<StreamingEvent>>> {
+            self.seen_max_tokens.lock().unwrap().push(model.max_tokens);
+            Ok(Box::pin(stream::iter([
+                Ok(StreamingEvent::TextDelta("ok".to_string())),
+                Ok(StreamingEvent::Done {
+                    usage: Usage::default(),
+                    stop_reason: Some(lofi_types::StopReason::EndTurn),
+                }),
+            ])))
+        }
+    }
+
+    let root = tempdir().unwrap();
+    let provider = Arc::new(ModelCapturingProvider {
+        seen_max_tokens: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut agent = Agent {
+        provider: provider.clone(),
+        ..agent_with(Vec::new(), root.path())
+    };
+    agent.model.api = Api::AnthropicMessages;
+    agent.model.max_tokens = None;
+    agent.model.thinking = ThinkingLevel::High;
+    agent.model.context_window = Some(200_000);
+
+    // ~140_000 estimated tokens (chars / 4) before any prior usage report.
+    let mut messages = vec![user_msg(&"a".repeat(140_000 * 4))];
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    agent
+        .run_turn(
+            &mut messages,
+            TurnRequest::prompt("go".into(), PromptKind::User),
+            tx,
+            None,
+            RunControls::default(),
+        )
+        .await
+        .unwrap();
+
+    let seen = provider.seen_max_tokens.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let max_tokens = seen[0].unwrap();
+    assert!(
+        max_tokens > 0 && max_tokens < 65_000,
+        "expected round 1 to clip below 128000 using history estimate, got {max_tokens}"
+    );
 }
 
 #[tokio::test]

@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+pub const ANTHROPIC_DEFAULT_MAX_TOKENS: u64 = 4096;
+pub const ANTHROPIC_THINKING_DEFAULT_MAX_TOKENS: u64 = 128_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Api {
     #[serde(rename = "openai_completions", alias = "openai-completions")]
@@ -105,6 +108,24 @@ impl Api {
             Self::AnthropicMessages => "/v1/messages",
             Self::GoogleGenerativeAi => "/v1beta",
             Self::SystemOne => "/v1/systemone",
+        }
+    }
+
+    /// Wire-required fallback output limit when a model carries no `max_tokens`.
+    /// Returns `None` for protocols that omit the field when unset so the server
+    /// applies its own ceiling.
+    #[must_use]
+    pub fn default_max_tokens(self, thinking: &ThinkingLevel) -> Option<u64> {
+        match self {
+            Self::AnthropicMessages => Some(if *thinking == ThinkingLevel::Off {
+                ANTHROPIC_DEFAULT_MAX_TOKENS
+            } else {
+                ANTHROPIC_THINKING_DEFAULT_MAX_TOKENS
+            }),
+            Self::OpenAiCompletions
+            | Self::OpenAiResponses
+            | Self::GoogleGenerativeAi
+            | Self::SystemOne => None,
         }
     }
 }

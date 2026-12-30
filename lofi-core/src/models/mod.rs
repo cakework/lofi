@@ -365,7 +365,7 @@ fn model_from_config(name: &str, id: &str, pcfg: &ProviderConfig, mc: &ModelConf
         service_tier: ServiceTier::default(),
         supports_image: mc.supports_image.unwrap_or(false),
         context_window: mc.context_window,
-        max_tokens: mc.max_tokens,
+        max_tokens: pcfg.resolve_max_tokens(mc.api_type.as_deref(), mc.max_tokens),
         base_url: Some(base_url),
         input_price: mc.input_price,
         output_price: mc.output_price,
@@ -407,6 +407,7 @@ mod tests {
         ApiTypeMapping {
             path: None,
             pricing_field_mappings: None,
+            max_tokens: None,
         }
     }
 
@@ -424,6 +425,7 @@ mod tests {
             headers: None,
             models,
             auto_models: None,
+            max_tokens: None,
             no_auth: false,
             response_start_timeout_ms: 90_000,
             body_idle_timeout_ms: 300_000,
@@ -901,6 +903,7 @@ mod tests {
             ApiTypeMapping {
                 path: None,
                 pricing_field_mappings: None,
+                max_tokens: None,
             },
         );
         let am = AutoModelsConfig {
@@ -1262,6 +1265,68 @@ mod tests {
             let message = error.to_string();
             assert!(message.contains("local"), "{message}");
             assert!(message.contains("foo["), "{message}");
+        });
+    }
+
+    #[test]
+    fn static_and_discovered_models_inherit_max_tokens() {
+        let mut model_map = models(&["explicit", "inherit-api", "inherit-provider"]);
+        model_map.get_mut("explicit").unwrap().api_type = Some("anthropic-messages".to_string());
+        model_map.get_mut("explicit").unwrap().max_tokens = Some(8192);
+        model_map.get_mut("inherit-api").unwrap().api_type = Some("anthropic-messages".to_string());
+        model_map.get_mut("inherit-provider").unwrap().api_type =
+            Some("openai-responses".to_string());
+
+        let mut p = pcfg(Api::OpenAiCompletions, model_map);
+        p.max_tokens = Some(16_384);
+        p.api_types.insert(
+            "anthropic-messages".to_string(),
+            ApiTypeMapping {
+                path: None,
+                pricing_field_mappings: None,
+                max_tokens: Some(64_000),
+            },
+        );
+        p.auto_models = Some(auto_models(&[]));
+
+        let mut discovered_anth = mc_named("remote-claude", "Remote Claude").1;
+        discovered_anth.api_type = Some("anthropic-messages".to_string());
+        let mut discovered_default = mc_named("remote-chat", "Remote Chat").1;
+        discovered_default.api_type = Some("openai-completions".to_string());
+        let cache = HashMap::from([(
+            "proxy".to_string(),
+            CachedDiscovery {
+                fetched_at: 0,
+                entries: vec![
+                    ("remote-claude".to_string(), discovered_anth),
+                    ("remote-chat".to_string(), discovered_default),
+                ],
+            },
+        )]);
+
+        let cfg = config_with(IndexMap::from([("proxy".to_string(), p)]));
+        with_discovery_cache(&cache, || {
+            let reg = ModelRegistry::load_with_cache(&cfg).unwrap();
+            assert_eq!(
+                reg.resolve("proxy/explicit").unwrap().max_tokens,
+                Some(8192)
+            );
+            assert_eq!(
+                reg.resolve("proxy/inherit-api").unwrap().max_tokens,
+                Some(64_000)
+            );
+            assert_eq!(
+                reg.resolve("proxy/inherit-provider").unwrap().max_tokens,
+                Some(16_384)
+            );
+            assert_eq!(
+                reg.resolve("proxy/remote-claude").unwrap().max_tokens,
+                Some(64_000)
+            );
+            assert_eq!(
+                reg.resolve("proxy/remote-chat").unwrap().max_tokens,
+                Some(16_384)
+            );
         });
     }
 }

@@ -636,6 +636,7 @@ mod tests {
                     ApiTypeMapping {
                         path: None,
                         pricing_field_mappings: None,
+                        max_tokens: None,
                     },
                 );
                 m
@@ -648,6 +649,7 @@ mod tests {
             headers: Some(HashMap::from([("x-custom".to_string(), "yes".to_string())])),
             models: indexmap::IndexMap::new(),
             auto_models: None,
+            max_tokens: None,
             no_auth: false,
             response_start_timeout_ms: 90_000,
             body_idle_timeout_ms: 300_000,

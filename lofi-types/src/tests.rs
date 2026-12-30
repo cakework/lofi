@@ -435,6 +435,7 @@ fn config_round_trips() {
                 m
             },
             auto_models: None,
+            max_tokens: None,
             no_auth: false,
             response_start_timeout_ms: 90_000,
             body_idle_timeout_ms: 300_000,
@@ -500,6 +501,77 @@ fn api_type_accepts_kebab_case() {
         Some(Api::AnthropicMessages)
     );
     assert_eq!(Api::parse("openai_responses"), Some(Api::OpenAiResponses));
+}
+
+#[test]
+fn api_default_max_tokens_is_thinking_aware_for_anthropic_only() {
+    assert_eq!(
+        Api::AnthropicMessages.default_max_tokens(&ThinkingLevel::Off),
+        Some(ANTHROPIC_DEFAULT_MAX_TOKENS)
+    );
+    for level in [
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::XHigh,
+        ThinkingLevel::Custom("max".to_string()),
+    ] {
+        assert_eq!(
+            Api::AnthropicMessages.default_max_tokens(&level),
+            Some(ANTHROPIC_THINKING_DEFAULT_MAX_TOKENS),
+            "{level:?}"
+        );
+    }
+    for api in [
+        Api::OpenAiCompletions,
+        Api::OpenAiResponses,
+        Api::GoogleGenerativeAi,
+        Api::SystemOne,
+    ] {
+        assert_eq!(api.default_max_tokens(&ThinkingLevel::Off), None);
+        assert_eq!(api.default_max_tokens(&ThinkingLevel::High), None);
+    }
+}
+
+#[test]
+fn provider_resolve_max_tokens_precedence_and_serde() {
+    let cfg: ProviderConfig = serde_json::from_str(
+        r#"{
+            "api_type": "openai-completions",
+            "max_tokens": 16384,
+            "api_types": {
+                "anthropic-messages": {
+                    "max_tokens": 64000
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    // Model overrides both api_types and provider.
+    assert_eq!(
+        cfg.resolve_max_tokens(Some("anthropic-messages"), Some(8192)),
+        Some(8192)
+    );
+    // Exact key match on api_types overrides provider.
+    assert_eq!(
+        cfg.resolve_max_tokens(Some("anthropic-messages"), None),
+        Some(64_000)
+    );
+    // Snake_case model api_type resolves canonical hyphenated api_types key.
+    assert_eq!(
+        cfg.resolve_max_tokens(Some("anthropic_messages"), None),
+        Some(64_000)
+    );
+    // Unmapped api_type falls back to provider max_tokens.
+    assert_eq!(
+        cfg.resolve_max_tokens(Some("openai-responses"), None),
+        Some(16_384)
+    );
+    assert_eq!(cfg.resolve_max_tokens(None, None), Some(16_384));
+
+    let unset: ProviderConfig =
+        serde_json::from_str(r#"{"api_type": "anthropic-messages"}"#).unwrap();
+    assert_eq!(unset.resolve_max_tokens(None, None), None);
 }
 
 #[test]

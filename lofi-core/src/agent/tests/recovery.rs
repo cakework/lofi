@@ -349,6 +349,117 @@ async fn repeated_thinking_only_stop_ends_after_one_continuation() {
     }));
 }
 
+#[tokio::test]
+async fn thinking_only_max_tokens_uses_dedicated_discard_prompt() {
+    let dir = tempdir().unwrap();
+    let thinking_only = vec![
+        StreamingEvent::ThinkingDelta("long reasoning".into()),
+        StreamingEvent::ThinkingSignature("sig".into()),
+        StreamingEvent::Done {
+            usage: Usage::default(),
+            stop_reason: Some(lofi_types::StopReason::MaxTokens),
+        },
+    ];
+    let provider = Arc::new(MockProvider::recording(vec![thinking_only, final_round()]));
+    let agent = Agent {
+        provider: provider.clone(),
+        ..agent_with(Vec::new(), dir.path())
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let mut messages = vec![user_msg("go")];
+
+    agent
+        .run_turn(
+            &mut messages,
+            TurnRequest::prompt("go".into(), PromptKind::User),
+            tx,
+            None,
+            RunControls::default(),
+        )
+        .await
+        .unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].iter().all(|message| {
+        !message
+            .blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Thinking { text, .. } if text == "long reasoning"))
+    }));
+    let notice = requests[1]
+        .iter()
+        .find(|message| message.kind == PromptKind::Notice)
+        .unwrap();
+    let ContentBlock::Text { text } = &notice.blocks[0] else {
+        panic!("expected notice text");
+    };
+    assert!(
+        text.contains("output token limit") && text.contains("discarded"),
+        "{text}"
+    );
+    assert!(!text.contains("Continue where you left off"), "{text}");
+}
+
+#[tokio::test]
+async fn forward_progress_resets_auto_continued_for_later_thinking_only_recovery() {
+    let dir = tempdir().unwrap();
+    let thinking_only = || {
+        vec![
+            StreamingEvent::ThinkingDelta("too much reasoning".into()),
+            StreamingEvent::Done {
+                usage: Usage::default(),
+                stop_reason: Some(lofi_types::StopReason::MaxTokens),
+            },
+        ]
+    };
+    let agent = agent_with(
+        vec![
+            thinking_only(),
+            productive_tool_round(1),
+            thinking_only(),
+            final_round(),
+        ],
+        dir.path(),
+    );
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let mut messages = vec![user_msg("go")];
+
+    agent
+        .run_turn(
+            &mut messages,
+            TurnRequest::prompt("go".into(), PromptKind::User),
+            tx,
+            None,
+            RunControls::default(),
+        )
+        .await
+        .unwrap();
+
+    let notices: Vec<&str> = messages
+        .iter()
+        .filter(|message| message.kind == PromptKind::Notice)
+        .filter_map(|message| match &message.blocks[0] {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .all(|text| !text.contains("continuation also produced reasoning")),
+        "{notices:?}"
+    );
+    assert!(messages.iter().any(|message| {
+        message.role == Role::Assistant
+            && message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Text { text } if text == "final answer"))
+    }));
+}
+
 #[test]
 fn thinking_only_detection_requires_reasoning_and_no_answer_content() {
     let message = |blocks| Message {

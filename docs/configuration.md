@@ -161,7 +161,8 @@ Most providers need only `api_type` and credentials because other fields inherit
 | `service_tiers` | string array | empty | Default supported service tiers for `auto_models` and static models with empty `service_tiers`. |
 | `pricing_convention` | string | `per_token` | Unit for discovered prices: `per_token` or `per_million`. |
 | `pricing_field_mappings` | table | standard `pricing.*` | Dot paths for discovered input, output, cache, and per-request prices. |
-| `api_types` | table | empty | Per-protocol endpoint paths and pricing overrides on a multi-protocol host. |
+| `max_tokens` | integer | none | Default maximum output tokens per response for models on this provider that do not set a model-level or `api_types`-level override. |
+| `api_types` | table | empty | Per-protocol endpoint paths, pricing overrides, and default `max_tokens` on a multi-protocol host. |
 | `auto_models` | table | none | Remote `/models` discovery configuration. |
 | `auto_continue` | table | inherited | Provider-level `lost_tool_call`, `intent`, and `byte_cap` overrides. |
 
@@ -188,6 +189,7 @@ path = "/v1/responses"
 
 [providers.proxy.api_types."anthropic-messages"]
 path = "/v1/messages"
+max_tokens = 128000
 
 [providers.proxy.models]
 chat = { api_type = "openai-completions" }
@@ -197,7 +199,7 @@ claude = { api_type = "anthropic-messages" }
 
 ### Static models
 
-Static models live as keys under `[providers.<name>.models]`. When defaults suffice, use an empty inline table (`{}`). Quote keys that contain dots or colons. All static token rates are in USD per million tokens. On `anthropic-messages`, omitted `max_tokens` defaults to `4096` on the wire, and Lofi adds ephemeral prompt-cache breakpoints automatically. On `google-generative-ai` and compatible proxies, Lofi preserves thought signatures automatically for replay.
+Static models live as keys under `[providers.<name>.models]`. When defaults suffice, use an empty inline table (`{}`). Quote keys that contain dots or colons. All static token rates are in USD per million tokens. On `anthropic-messages`, omitted `max_tokens` defaults to `4096` when thinking is `off` and `128000` when thinking is enabled (clipped to remaining `context_window` headroom when known), and Lofi adds ephemeral prompt-cache breakpoints automatically. On `google-generative-ai` and compatible proxies, Lofi preserves thought signatures automatically for replay.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -206,7 +208,7 @@ Static models live as keys under `[providers.<name>.models]`. When defaults suff
 | `reasoning` | boolean | `false` | Whether the model produces reasoning blocks. |
 | `supports_image` | boolean | `false` | Whether the model accepts image attachments. |
 | `context_window` | integer | none | Context window size in tokens. |
-| `max_tokens` | integer | none (`4096` on Anthropic wire) | Maximum output tokens per response. |
+| `max_tokens` | integer | inherited (`4096` off / `128000` thinking on Anthropic) | Maximum output tokens per response. Inherits from `[providers.<name>.api_types.<protocol>]` and `[providers.<name>]`. |
 | `thinking_level` | string | inherited | Default thinking level for this model. |
 | `thinking_levels` | string array | empty | Thinking levels supported by this model. |
 | `service_tier` | string | inherited | Default service tier for this model. |
